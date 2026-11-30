@@ -5,7 +5,15 @@ use gpui_kit::component::table::ColumnSort;
 use gpui_kit::*;
 
 use crate::query::{ColumnKind, QueryResult};
-use crate::ui::chart::parse_number;
+
+/// Parse a rendered cell back to a number, tolerating thousands separators.
+pub(crate) fn parse_number(cell: &str) -> Option<f64> {
+    if cell.contains(',') {
+        cell.replace(',', "").parse().ok()
+    } else {
+        cell.parse().ok()
+    }
+}
 
 
 /// Compact cell padding shared by header and body cells.

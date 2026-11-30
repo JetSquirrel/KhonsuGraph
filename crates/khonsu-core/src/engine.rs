@@ -2,7 +2,7 @@
 //!
 //! Keeping engine access here means a HawDB upgrade touches one file.
 
-use crate::lock::{self, LockError, LockOwner, WriterLock};
+use crate::lock::{self, LockError, LockOwner, ReaderLock, WriterLock};
 use crate::result::{json_params, value_to_json, GraphCollector, GraphData, QueryResult};
 use crate::schema::{self, GraphSchema};
 use hawdb::store::{GraphMutation, KernelWriteBatch, MatchedRelationshipCreate, NodeSetAssignment, NodeSetValue, PropertyFilter};
@@ -212,13 +212,19 @@ impl Default for QueryOptions {
     }
 }
 
+#[allow(dead_code)]
+enum GraphLock {
+    Read(ReaderLock),
+    Write(WriterLock),
+}
+
 /// An open HawDB graph directory.
 pub struct Graph {
     db: Database,
     path: PathBuf,
     mode: AccessMode,
     // Dropped after `db`, so the lock outlives the engine handle.
-    _lock: Option<WriterLock>,
+    _lock: Option<GraphLock>,
 }
 
 impl std::fmt::Debug for Graph {
@@ -237,6 +243,15 @@ pub fn is_graph_dir(path: &Path) -> bool {
 /// header") with no migration: HawDB keeps no compatibility for it.
 pub fn is_old_format(path: &Path) -> bool {
     std::fs::read(path.join(HAWDB_MANIFEST)).is_ok_and(|bytes| bytes.starts_with(b"HAWDB_BRANCH_PROJECT_V1\n"))
+}
+
+fn graph_contents(path: &Path) -> std::io::Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>> {
+    Ok(fs::read_dir(path)?.filter(|entry| {
+        entry.as_ref().map_or(true, |entry| {
+            let name = entry.file_name();
+            name != lock::LOCK_FILE && name != lock::OWNER_FILE
+        })
+    }))
 }
 
 impl Graph {
@@ -266,35 +281,61 @@ impl Graph {
     /// Creates a new, empty graph in a new or empty directory.
     pub fn create(path: impl AsRef<Path>, program: &str) -> Result<Self, OpenError> {
         let path = path.as_ref();
-        if path.exists() && fs::read_dir(path)?.next().is_some() {
+        if path.exists() && graph_contents(path)?.next().transpose()?.is_some() {
             return Err(OpenError::NotEmpty(path.to_path_buf()));
         }
-        let existed = path.exists();
         fs::create_dir_all(path)?;
-        Self::open_inner(path, AccessMode::ReadWrite, program).inspect_err(|_| {
-            // The directory was empty or new, so all of it is ours: leave no
-            // lock file behind, or trying the same path again says "not empty".
-            if existed {
-                for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-                    let _ = if entry.path().is_dir() { fs::remove_dir_all(entry.path()) } else { fs::remove_file(entry.path()) };
-                }
-            } else {
-                let _ = fs::remove_dir_all(path);
+        let norm = normalize_path(path);
+        let lock = WriterLock::acquire(&norm, program).map_err(|err| match err {
+            LockError::Held(owner) => OpenError::Locked(owner),
+            LockError::Io(err) => OpenError::Io(err),
+        })?;
+        // Re-check emptiness under the writer lock in case another process
+        // initialized the directory and released its lock before we acquired it.
+        if graph_contents(&norm)?.next().transpose()?.is_some() {
+            return Err(OpenError::NotEmpty(path.to_path_buf()));
+        }
+        let db = Self::open_database(&norm, AccessMode::ReadWrite).inspect_err(|err| {
+            if matches!(err, OpenError::Locked(_)) {
+                return;
             }
+            // Keep the lock held throughout cleanup. A later creator can reuse
+            // the directory with the same lock file.
+            for entry in graph_contents(&norm).into_iter().flatten().flatten() {
+                let _ = if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    fs::remove_dir_all(entry.path())
+                } else {
+                    fs::remove_file(entry.path())
+                };
+            }
+        })?;
+        Ok(Self {
+            db,
+            path: norm,
+            mode: AccessMode::ReadWrite,
+            _lock: Some(GraphLock::Write(lock)),
         })
     }
 
     fn open_inner(path: &Path, mode: AccessMode, program: &str) -> Result<Self, OpenError> {
         let path = normalize_path(path);
         let lock = match mode {
-            AccessMode::ReadWrite => Some(WriterLock::acquire(&path, program).map_err(|err| match err {
+            AccessMode::ReadWrite => Some(GraphLock::Write(WriterLock::acquire(&path, program).map_err(|err| match err {
                 LockError::Held(owner) => OpenError::Locked(owner),
                 LockError::Io(err) => OpenError::Io(err),
-            })?),
-            // HawDB leases the directory to one process, readers included.
-            AccessMode::ReadOnly if lock::is_locked(&path) => return Err(OpenError::Locked(lock::read_owner(&path))),
-            AccessMode::ReadOnly => None,
+            })?)),
+            AccessMode::ReadOnly => ReaderLock::acquire(&path)
+                .map_err(|err| match err {
+                    LockError::Held(owner) => OpenError::Locked(owner),
+                    LockError::Io(err) => OpenError::Io(err),
+                })?
+                .map(GraphLock::Read),
         };
+        let db = Self::open_database(&path, mode)?;
+        Ok(Self { db, path, mode, _lock: lock })
+    }
+
+    fn open_database(path: &Path, mode: AccessMode) -> Result<Database, OpenError> {
         let config = DatabaseConfig {
             read_only: mode == AccessMode::ReadOnly,
             // HawDB 0.20+ repairs a torn WAL tail on open by default, which
@@ -304,16 +345,10 @@ impl Graph {
                 AccessMode::ReadWrite => RecoveryMode::default(),
             },
             max_read_result_rows: Some(MAX_READ_RESULT_ROWS),
-            namespace_durability_anchor: if cfg!(windows) { durability_anchor(&path, dirs::home_dir().as_deref()) } else { None },
+            namespace_durability_anchor: if cfg!(windows) { durability_anchor(path, dirs::home_dir().as_deref()) } else { None },
             ..DatabaseConfig::default()
         };
-        let db = Database::open_with_config(&path, config).map_err(|err| open_failure(&path, err))?;
-        Ok(Self {
-            db,
-            path,
-            mode,
-            _lock: lock,
-        })
+        Database::open_with_config(path, config).map_err(|err| open_failure(path, err))
     }
 
     pub fn path(&self) -> &Path {
@@ -364,9 +399,12 @@ impl Graph {
         if text.is_empty() {
             return Err(QueryError::new("parse", "the query is empty"));
         }
-        if language == Language::Cypher && starts_with_keyword(text, "EXPLAIN") {
-            let plan = self.explain(language, &text["EXPLAIN".len()..])?;
-            return Ok(plan_result(&plan));
+        if starts_with_keyword(text, "EXPLAIN") {
+            let rest = text["EXPLAIN".len()..].trim_start();
+            if language == Language::Cypher || !starts_with_keyword(rest, "ANALYZE") {
+                let plan = self.explain(language, rest)?;
+                return Ok(plan_result(&plan));
+            }
         }
         let params = json_params(params);
         let started = Instant::now();
@@ -700,7 +738,9 @@ fn open_failure(path: &Path, err: HawDBError) -> OpenError {
     if lower.contains("lease") || lower.contains("already open") || lower.contains("owner.hawdb.lock") {
         return OpenError::Locked(lock::read_owner(path));
     }
-    let hint = if cfg!(windows) && (lower.contains("os error 5") || message.contains("拒绝访问")) {
+    let hint = if cfg!(windows)
+        && (lower.contains("os error 5") || lower.contains("access is denied") || lower.contains("permission denied"))
+    {
         Some(
             "Outside your user folder, HawDB needs write access to every parent folder up to the drive root \
              to open a graph for writing. Keep the graph in your user folder or on a drive whose root you can \

@@ -76,7 +76,7 @@ impl Dashboard {
                                 let old = this
                                     .plots
                                     .iter()
-                                    .position(|p| p.name == plot.name && p.kind == "table")?;
+                                    .position(|p| p.name == plot.name && p.shows_table())?;
                                 let same = match (
                                     this.results.get(&plot.query),
                                     run.results.get(&plot.query),
@@ -95,59 +95,15 @@ impl Dashboard {
                                 .any(|table| table.entity_id() == *id)
                         });
                         this.tables = tables;
-                        let titles: HashMap<String, String> = this
-                            .plots
-                            .iter()
-                            .map(|plot| {
-                                let title = if plot.title.is_empty() {
-                                    plot.name.clone()
-                                } else {
-                                    plot.title.clone()
-                                };
-                                (plot.name.clone(), title)
-                            })
-                            .collect();
-                        let mut plots = run.plots;
-                        for plot in &mut plots {
-                            if let Some(before) = this.plots.iter().find(|p| p.name == plot.name) {
-                                keep_series_order(plot, &before.series_names);
-                            }
-                        }
-                        this.plots = plots;
+                        let live_plots: HashSet<&str> =
+                            run.plots.iter().map(|p| p.name.as_str()).collect();
+                        this.graph_canvases.retain(|name, _| live_plots.contains(name.as_str()));
+                        this.comment_cards.retain(|name, _| live_plots.contains(name.as_str()));
+                        this.sql_shown.retain(|name| live_plots.contains(name.as_str()));
+                        this.plots = run.plots;
                         this.results = run.results;
                         this.outcomes = run.outcomes;
                         this.spec = run.spec;
-                        // An edit on disk: the plots it changed, added and
-                        // took out are an agent's, when one has been at work.
-                        let prints = run.prints;
-                        if std::mem::take(&mut this.external_reload) {
-                            let before = &this.plot_prints;
-                            let mut changed = Vec::new();
-                            let mut added = Vec::new();
-                            for (name, print) in &prints {
-                                match before.get(name) {
-                                    None => added.push(name.clone()),
-                                    Some(old) if old != print => changed.push(name.clone()),
-                                    Some(_) => {}
-                                }
-                            }
-                            let mut removed: Vec<(String, String)> = before
-                                .keys()
-                                .filter(|name| !prints.contains_key(*name))
-                                .map(|name| {
-                                    let title =
-                                        titles.get(name).cloned().unwrap_or_else(|| name.clone());
-                                    (name.clone(), title)
-                                })
-                                .collect();
-                            changed.sort();
-                            added.sort();
-                            removed.sort();
-                            this.presence
-                                .edited(&changed, &added, &removed, Instant::now());
-                            this.keep_presence_fresh(cx);
-                        }
-                        this.plot_prints = prints;
                         // A pick whose filter is gone from the spec goes too.
                         let spec = this.spec.clone();
                         this.picks.retain(|name, _| {
@@ -170,51 +126,10 @@ impl Dashboard {
     }
 }
 
-/// Each plot's definition as text — its block as written and its query's
-/// SQL — so two runs can tell which plots an edit changed. Where a block sits
-/// in the file is no part of it: an edit above it moves it, not changes it.
-pub(super) fn plot_prints(spec: &Spec, source: &str) -> HashMap<String, String> {
-    // A block runs from its keyword to the next block's: the spans the model
-    // keeps mark only where each starts.
-    let mut starts: Vec<usize> = spec
-        .queries
-        .iter()
-        .map(|block| block.span.0)
-        .chain(spec.plots.iter().map(|block| block.span.0))
-        .chain(spec.filters.iter().map(|block| block.span.0))
-        .collect();
-    starts.sort_unstable();
-    spec.plots
-        .iter()
-        .map(|plot| {
-            let start = plot.span.0;
-            let end = starts
-                .iter()
-                .copied()
-                .find(|&next| next > start)
-                .unwrap_or(source.len());
-            let block = source.get(start..end).unwrap_or_default().trim_end();
-            let sql = spec
-                .queries
-                .iter()
-                .find(|query| query.name == plot.query)
-                .map(|query| query.text.as_str())
-                .unwrap_or_default();
-            // Whitespace aside: an editor that rewrites line endings or
-            // re-indents the file has changed no plot.
-            let text = format!("{block}\n{sql}");
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            (plot.name.clone(), text)
-        })
-        .collect()
-}
-
 /// Everything one run of a dashboard produces, computed off the UI thread.
 pub(super) struct Run {
     spec_error: Option<String>,
     spec: Option<Arc<Spec>>,
-    /// Each plot's definition as text (see `plot_prints`).
-    prints: HashMap<String, String>,
     plots: Vec<PreparedPlot>,
     results: HashMap<String, Arc<QueryResult>>,
     outcomes: Outcomes,
@@ -225,29 +140,24 @@ pub(super) struct Run {
 /// comes out as `reuse` last ran it keeps that outcome instead of running.
 pub(super) fn load(path: &Path, picks: &HashMap<String, Pick>, reuse: &Outcomes) -> Run {
     let display = path.display().to_string();
-    let spec = (|| -> Result<(Spec, String), String> {
+    let spec = (|| -> Result<Spec, String> {
         let source = std::fs::read_to_string(path).map_err(|e| format!("{display}: {e}"))?;
         let file =
             model::parse(&source).map_err(|e| format!("{display}:{}: {}", e.line, e.message))?;
-        let spec = model::validate(&file).map_err(|diagnostics| {
+        model::validate(&file).map_err(|diagnostics| {
             diagnostics
                 .iter()
                 .map(|d| format!("{display}:{}: {}", d.line, d.message))
                 .collect::<Vec<_>>()
                 .join("\n")
-        })?;
-        Ok((spec, source))
+        })
     })();
-    let (spec, prints) = match spec {
-        Ok((spec, source)) => {
-            let prints = plot_prints(&spec, &source);
-            (spec, prints)
-        }
+    let spec = match spec {
+        Ok(spec) => spec,
         Err(spec_error) => {
             return Run {
                 spec_error: Some(spec_error),
                 spec: None,
-                prints: HashMap::new(),
                 plots: Vec::new(),
                 results: HashMap::new(),
                 outcomes: HashMap::new(),
@@ -313,7 +223,6 @@ pub(super) fn load(path: &Path, picks: &HashMap<String, Pick>, reuse: &Outcomes)
     Run {
         spec_error: None,
         spec: Some(Arc::new(spec)),
-        prints,
         plots,
         results,
         outcomes,
@@ -354,7 +263,7 @@ pub(super) fn picked_columns(spec: &Spec, query: &str) -> Vec<String> {
 mod tests {
     // Not `use super::*`: that brings `gpui_kit::*`, whose `test` macro
     // shadows the built-in `#[test]`.
-    use super::{in_zone, load, plot_prints, Run};
+    use super::{in_zone, load, Run};
     use crate::query::{ColumnKind, ColumnMeta, QueryResult};
     use crate::spec::filter::Pick;
     use std::collections::HashMap;
@@ -493,43 +402,5 @@ filter "channel" {
         assert_eq!(total(&load(&path, &HashMap::new(), &HashMap::new())), "4");
         crate::db::close();
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn only_the_plots_an_edit_touches_print_differently() {
-        let prints = |source: &str| {
-            let file = crate::spec::model::parse(source).unwrap();
-            let spec = crate::spec::model::validate(&file).unwrap();
-            plot_prints(&spec, source)
-        };
-        let spec = |title: &str, sql: &str| {
-            format!(
-                "query \"q\" {{
-  sql = \"{sql}\"
-}}
-                 plot \"a\" {{
-  type = \"card\"
-  query = query.q
-  title = \"{title}\"
-}}
-                 plot \"b\" {{
-  type = \"card\"
-  query = query.q
-  title = \"B\"
-}}
-"
-            )
-        };
-        let before = prints(&spec("A", "SELECT 1 AS n"));
-        // A longer title moves plot b down the file without changing it.
-        let retitled = prints(&spec("A, renamed at length", "SELECT 1 AS n"));
-        assert_ne!(before["a"], retitled["a"]);
-        assert_eq!(before["b"], retitled["b"]);
-        // Line endings and indentation are not a change.
-        let crlf = spec("A", "SELECT 1 AS n").replace('\n', "\r\n    ");
-        assert_eq!(prints(&crlf)["b"], before["b"]);
-        // A query both read changes both.
-        let requeried = prints(&spec("A", "SELECT 2 AS n"));
-        assert_ne!(before["b"], requeried["b"]);
     }
 }

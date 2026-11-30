@@ -116,6 +116,12 @@ pub struct GraphCanvas {
     /// Offers the button that fills the window; a dashboard panel has its
     /// own, which enlarges the panel within the dashboard.
     can_fill_window: bool,
+    /// Monotonic counter incremented on every canvas replacement so stale async
+    /// `nodes_by_id` responses never overwrite newer canvas state.
+    load_gen: u64,
+    /// In-flight `nodes_by_id` task; dropped/cancelled on the next `set_data`
+    /// or `replace_canvas`.
+    _load_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -154,6 +160,8 @@ impl GraphCanvas {
             focus: cx.focus_handle(),
             previous_focus: None,
             can_fill_window: true,
+            load_gen: 0,
+            _load_task: None,
             _subscriptions: vec![subscription],
         }
     }

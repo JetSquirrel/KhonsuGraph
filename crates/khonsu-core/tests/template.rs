@@ -2,7 +2,7 @@ mod common;
 
 use common::TestDir;
 use khonsu_core::protocol::SyncMode;
-use khonsu_core::report::{NoteKind, Report, ReviewState};
+use khonsu_core::report::Report;
 use khonsu_core::settings::{RunStatus, Source, SyncRun};
 use khonsu_core::template::{StepStatus, Template};
 use khonsu_core::{Graph, Language, QueryOptions};
@@ -140,13 +140,10 @@ fn secrets_stay_out_of_a_run_a_report_and_its_markdown() {
     assert_eq!(api.values["deploy_key"], "[redacted]");
     assert_eq!(api.values["service"], "node:shop/api", "a record in a cell is named, not copied");
 
-    let mut report = Report::new(&template(), run, "test", None);
-    report.note(NoteKind::Hypothesis, "the key AKIAIOSFODNN7EXAMPLE was reused", "agent", None).unwrap();
-    report.review(&api.finding_id, ReviewState::NeedsMore, "jet", Some("see -----BEGIN RSA PRIVATE KEY----- abc")).unwrap();
+    let report = Report::new(&template(), run, "test", None);
     for text in [serde_json::to_string(&report).unwrap(), report.to_markdown()] {
         assert!(!text.contains("hunter2"), "a password got out");
         assert!(!text.contains("AKIAIOSFODNN7EXAMPLE"), "an access key got out");
-        assert!(!text.contains("PRIVATE KEY"), "key material got out");
         assert!(text.contains("[redacted]"));
     }
     let record = report.run.evidence.iter().find(|record| record.evidence_id == "node:shop/api").unwrap();
@@ -154,37 +151,53 @@ fn secrets_stay_out_of_a_run_a_report_and_its_markdown() {
 }
 
 #[test]
-fn a_report_keeps_what_was_suspected_apart_from_what_was_decided() {
+fn a_report_verifies_and_renders_observations_apart_from_derived_findings() {
     let dir = TestDir::new();
     let mut graph = graph(&dir);
     let run = graph.run_template(&template(), &service("db"), 200, &[], &AtomicBool::new(false)).unwrap();
-    let finding = run.findings[0].finding_id.clone();
-    let mut report = Report::new(&template(), run, "test", None);
+    let report = Report::new(&template(), run, "test", None);
     assert!(report.verify().ok);
-    let steps = report.actions.len();
-    assert_eq!(steps, 3, "the run, and its two steps");
-
-    report.note(NoteKind::Hypothesis, "web may have a cache", "agent", Some(&finding)).unwrap();
-    report.review(&finding, ReviewState::Rejected, "jet", None).unwrap();
-    report.review(&finding, ReviewState::Confirmed, "jet", Some("checked the deploy")).unwrap();
-    report.note(NoteKind::Conclusion, "db is a single point of failure", "jet", None).unwrap();
-    assert_eq!(report.reviews[&finding].state, ReviewState::Confirmed, "the later review stands");
-    let seqs: Vec<u32> = report.actions.iter().map(|action| action.seq).collect();
-    assert_eq!(seqs, (1..=7).collect::<Vec<u32>>(), "and both reviews stay in the log");
-    assert!(report.actions.windows(2).all(|pair| pair[0].at <= pair[1].at));
-
-    assert_eq!(report.review("finding:none", ReviewState::Confirmed, "jet", None).unwrap_err().kind, "not_found");
-    assert_eq!(report.note(NoteKind::Conclusion, "  ", "jet", None).unwrap_err().kind, "invalid");
-    assert_eq!(report.note(NoteKind::Conclusion, "text", " ", None).unwrap_err().kind, "invalid");
 
     let page = report.to_markdown();
     let at = |heading: &str| page.find(heading).unwrap_or_else(|| panic!("no {heading}"));
-    let (conclusions, hypotheses, derived, observations) = (at("## Human conclusions"), at("## Hypotheses"), at("## Derived findings"), at("## Observations"));
-    assert!(page[conclusions..hypotheses].contains("single point of failure"));
-    assert!(!page[conclusions..hypotheses].contains("cache"));
-    assert!(page[hypotheses..derived].contains("web may have a cache"));
-    assert!(page[derived..observations].contains("**confirmed** by jet"));
-    assert!(page.contains("## Action log") && page.contains("## Evidence") && page.contains("## Data gaps"));
+    let (derived, observations) = (at("## Derived findings"), at("## Observations"));
+    assert!(derived < observations);
+    assert!(page.contains("## Evidence") && page.contains("## Data gaps") && page.contains("## Steps"));
+    assert!(page.contains("khonsu investigate report verify"));
+}
+
+#[test]
+fn an_earlier_version_one_report_keeps_its_digest() {
+    let dir = TestDir::new();
+    let mut graph = graph(&dir);
+    let run = graph.run_template(&template(), &service("db"), 200, &[], &AtomicBool::new(false)).unwrap();
+    let report = Report::new(&template(), run, "test", None);
+    let Value::Object(mut legacy) = serde_json::to_value(&report).unwrap() else { unreachable!() };
+    let finding_id = &report.run.findings[0].finding_id;
+    for field in ["actions", "notes", "reviews"] {
+        assert!(!legacy.contains_key(field));
+    }
+    legacy.shift_remove("digest");
+    legacy.insert("actions".into(), json!([
+        {"seq": 1, "at": 1, "actor": "test", "action": "run", "id": "blast-radius", "outcome": "ok"}
+    ]));
+    legacy.insert("notes".into(), json!([
+        {"note_id": "note:1", "kind": "hypothesis", "text": "check fallback", "by": "test", "at": 2}
+    ]));
+    legacy.insert("reviews".into(), json!({
+        (finding_id): {"state": "needs_more", "by": "reviewer", "at": 3}
+    }));
+    legacy.insert("digest".into(), json!(""));
+    let mut legacy = Value::Object(legacy);
+    legacy["digest"] = json!(khonsu_core::util::sha256_hex(legacy.to_string().as_bytes()));
+
+    let report = Report::parse(&legacy.to_string()).unwrap();
+    assert!(report.verify().ok);
+    assert_eq!(serde_json::to_value(report).unwrap(), legacy);
+
+    legacy["notes"][0]["text"] = json!("edited");
+    let changed = Report::parse(&legacy.to_string()).unwrap();
+    assert!(!changed.verify().ok);
 }
 
 #[test]
@@ -211,4 +224,44 @@ fn a_replay_on_the_same_data_agrees_and_on_changed_data_says_what_moved() {
     assert_eq!(moved.removed.len(), 0);
     assert_eq!(moved.added.len(), 2, "a new caller, and a new row: {:?}", moved.added);
     assert_eq!(moved.unchanged, report.run.findings.len());
+}
+
+#[test]
+fn parameterized_amount_rejects_negative_zero_and_over_cap_values() {
+    let dir = TestDir::new();
+    let mut graph = graph(&dir);
+    let spec = json!({
+        "format": "khonsu-template",
+        "version": 1,
+        "id": "capped",
+        "revision": "1",
+        "name": "Capped",
+        "question": "List services",
+        "claim": "Services in the graph.",
+        "requires": { "node_labels": ["Service"], "relationship_types": [] },
+        "parameters": [{ "name": "limit", "kind": "integer", "default": 10 }],
+        "steps": [{
+            "id": "list",
+            "kind": "query",
+            "cypher": "MATCH (s:Service) RETURN s.name AS name",
+            "max_rows": "$limit"
+        }]
+    });
+    let tpl = Template::parse(&spec.to_string()).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    for bad in [-5i64, 0, (khonsu_core::template::MAX_ROWS as i64) + 1] {
+        let params = Map::from_iter([("limit".to_string(), json!(bad))]);
+        let err = graph.run_template(&tpl, &params, 200, &[], &cancel).unwrap_err();
+        assert_eq!(err.kind, "usage", "bad={bad}: {err:?}");
+    }
+    let ok = graph
+        .run_template(&tpl, &Map::from_iter([("limit".to_string(), json!(2))]), 200, &[], &cancel)
+        .unwrap();
+    assert_eq!(ok.findings.len(), 2);
+
+    // Invalid default on a parameterized amount is rejected at template parse time.
+    let mut bad_default = spec.clone();
+    bad_default["parameters"][0]["default"] = json!(-1);
+    assert_eq!(Template::parse(&bad_default.to_string()).unwrap_err().kind, "invalid");
 }

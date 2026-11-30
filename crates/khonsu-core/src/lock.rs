@@ -55,6 +55,7 @@ impl WriterLock {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
+            .read(true)
             .write(true)
             .open(dir.join(LOCK_FILE))
             .map_err(LockError::Io)?;
@@ -65,7 +66,7 @@ impl WriterLock {
         }
         let owner_path = dir.join(OWNER_FILE);
         let owner = serde_json::to_vec_pretty(&LockOwner::current(program)).expect("owner serializes");
-        fs::write(&owner_path, owner).map_err(LockError::Io)?;
+        crate::store::write_bytes(&owner_path, &owner).map_err(LockError::Io)?;
         Ok(Self { file, owner_path })
     }
 }
@@ -77,6 +78,63 @@ impl Drop for WriterLock {
     }
 }
 
+/// Held for as long as a graph is open read-only; released on drop.
+///
+/// Acquires a shared OS file lock so concurrent readers can coexist while
+/// preventing a writer from mutating the directory underneath an active reader.
+#[derive(Debug)]
+pub struct ReaderLock {
+    file: File,
+}
+
+impl ReaderLock {
+    pub fn acquire(dir: &Path) -> Result<Option<Self>, LockError> {
+        let lock_path = dir.join(LOCK_FILE);
+        let file = match OpenOptions::new().read(true).open(&lock_path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                match OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .read(true)
+                    .write(true)
+                    .open(&lock_path)
+                {
+                    Ok(file) => file,
+                    Err(err) if is_read_only_dir_err(&err) => return Ok(None),
+                    Err(err) => return Err(LockError::Io(err)),
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                return if let Some(owner) = read_owner(dir) {
+                    Err(LockError::Held(Some(owner)))
+                } else {
+                    Err(LockError::Io(err))
+                };
+            }
+            Err(err) => return Err(LockError::Io(err)),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(Some(Self { file })),
+            Err(TryLockError::WouldBlock) => Err(LockError::Held(read_owner(dir))),
+            Err(TryLockError::Error(err)) => Err(LockError::Io(err)),
+        }
+    }
+}
+
+impl Drop for ReaderLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+fn is_read_only_dir_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    )
+}
+
 /// Reads the recorded owner of a directory's writer lock, if any.
 pub fn read_owner(dir: &Path) -> Option<LockOwner> {
     let bytes = fs::read(dir.join(OWNER_FILE)).ok()?;
@@ -85,16 +143,18 @@ pub fn read_owner(dir: &Path) -> Option<LockOwner> {
 
 /// True when some process currently holds the writer lock.
 pub fn is_locked(dir: &Path) -> bool {
-    let Ok(file) = OpenOptions::new().write(true).open(dir.join(LOCK_FILE)) else {
-        return false;
+    let file = match OpenOptions::new().read(true).open(dir.join(LOCK_FILE)) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return read_owner(dir).is_some(),
     };
-    match file.try_lock() {
+    match file.try_lock_shared() {
         Ok(()) => {
             let _ = file.unlock();
             false
         }
         Err(TryLockError::WouldBlock) => true,
-        Err(TryLockError::Error(_)) => false,
+        Err(TryLockError::Error(_)) => read_owner(dir).is_some(),
     }
 }
 
@@ -118,5 +178,22 @@ mod tests {
         assert!(!is_locked(dir.path()));
         assert!(read_owner(dir.path()).is_none());
         WriterLock::acquire(dir.path(), "test-cli").unwrap();
+    }
+
+    #[test]
+    fn shared_reader_locks_coexist_and_block_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let r1 = ReaderLock::acquire(dir.path()).unwrap().expect("reader lock");
+        let r2 = ReaderLock::acquire(dir.path()).unwrap().expect("second reader lock");
+        assert!(!is_locked(dir.path()), "readers do not hold the writer lock");
+        assert!(matches!(WriterLock::acquire(dir.path(), "writer"), Err(LockError::Held(_))));
+        drop(r1);
+        assert!(matches!(WriterLock::acquire(dir.path(), "writer"), Err(LockError::Held(_))));
+        drop(r2);
+        let writer = WriterLock::acquire(dir.path(), "writer").unwrap();
+        assert!(is_locked(dir.path()));
+        assert!(matches!(ReaderLock::acquire(dir.path()), Err(LockError::Held(Some(_)))));
+        drop(writer);
+        assert!(!is_locked(dir.path()));
     }
 }

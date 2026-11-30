@@ -54,13 +54,25 @@ use khonsu_core::Language;
 
 use super::syntax::{self, Attr, Block, File, RefSite, Value};
 
-/// The plot types the format knows. Each is a promise the renderer can keep:
-/// x/y for the continuous ones and `pie`, anything tabular for `table`,
-/// coordinates for `map`, nodes and relationships for `graph`, words and no
-/// query at all for `text`.
-pub const PLOT_TYPES: &[&str] = &[
-    "line", "bar", "area", "scatter", "pie", "map", "table", "card", "text", "graph", "timeline",
+/// The workbench plot types offered by the editor and validator:
+/// nodes and relationships for `graph`, tabular rows for `table`, a headline
+/// number for `card`, and static copy for `text`.
+pub const PLOT_TYPES: &[&str] = &["graph", "table", "card", "text"];
+
+/// Legacy DuckLocal BI/map/timeline plot types still accepted when opening
+/// older `.dash` files so the desktop app can degrade them cleanly to tables.
+pub const LEGACY_PLOT_TYPES: &[&str] = &[
+    "line", "bar", "area", "scatter", "pie", "map", "timeline",
 ];
+
+/// Whether `kind` is a removed legacy BI/map/timeline plot type.
+pub fn is_legacy_plot_type(kind: &str) -> bool {
+    LEGACY_PLOT_TYPES.contains(&kind)
+}
+
+fn is_known_plot_type(kind: &str) -> bool {
+    PLOT_TYPES.contains(&kind) || LEGACY_PLOT_TYPES.contains(&kind)
+}
 
 /// The attributes a `timeline` takes besides type, query, title and width.
 const TIMELINE_ATTRS: &[&str] = &["x", "series", "caption", "tooltip"];
@@ -296,7 +308,7 @@ impl Spec {
 
     pub fn filters_of(&self, query: &Query) -> Vec<&Filter> {
         let mut used: Vec<&Filter> = Vec::new();
-        for placeholder in super::filter::placeholders(&query.text) {
+        for placeholder in super::filter::placeholders_in(&query.text, query.language) {
             if let Some(filter) = self.filters.iter().find(|f| f.name == placeholder.name) {
                 if !used.iter().any(|f| f.name == filter.name) {
                     used.push(filter);
@@ -529,7 +541,7 @@ pub fn validate_partial(file: &File) -> (Spec, Vec<Diagnostic>) {
                 filters.push((f, block));
             }
             // `card "total" { … }` reads naturally, but a card is a plot.
-            other if PLOT_TYPES.contains(&other) => diagnostics.push(Diagnostic::at_block(
+            other if is_known_plot_type(other) => diagnostics.push(Diagnostic::at_block(
                 block,
                 format!(
                     "Unknown block: {other:?}; a {other} is a plot: plot {:?} {{ type = {other:?} … }}",
@@ -644,7 +656,7 @@ pub fn validate_partial(file: &File) -> (Spec, Vec<Diagnostic>) {
         for problem in super::filter::placement_problems(&query.text, query.language) {
             diagnostics.push(at_statement(format!("query {:?}: {problem}", query.name)));
         }
-        for placeholder in super::filter::placeholders(&query.text) {
+        for placeholder in super::filter::placeholders_in(&query.text, query.language) {
             let filter = filters.iter().find(|f| f.name == placeholder.name);
             if let Some(filter) = filter {
                 if query.language == Language::Cypher && filter.match_expr.is_none() {
@@ -911,7 +923,7 @@ fn plot(block: &Block, diagnostics: &mut Vec<Diagnostic>) -> Option<Plot> {
         }
         match attr.name.as_str() {
             "type" => match string(attr, diagnostics) {
-                Some(text) if PLOT_TYPES.contains(&text.as_str()) => kind = Some(text),
+                Some(text) if is_known_plot_type(text.as_str()) => kind = Some(text),
                 Some(text) => diagnostics.push(Diagnostic::at_attr(
                     attr,
                     format!(
@@ -1400,24 +1412,27 @@ pub fn check_columns(spec: &Spec, columns: &ColumnLookup) -> Vec<Diagnostic> {
                 });
             }
         }
-        // Coordinates that are not numbers place nothing, and a size that is
-        // not one sizes nothing.
-        for (name, column) in [("lat", &lat), ("lng", &lng), ("size", &plot.size)] {
-            let Some(column) = column else { continue };
-            if let Some((_, ty)) = available
-                .iter()
-                .find(|(c, _)| c.eq_ignore_ascii_case(column))
-            {
-                if !is_numeric(ty) {
-                    diagnostics.push(Diagnostic {
-                        line: plot.line,
-                        col: plot.col,
-                        span: plot.span,
-                        message: format!(
-                            "map plot {:?} uses {name} = {column:?} ({ty}), which is not numeric",
-                            plot.name
-                        ),
-                    });
+        // Coordinates that are not numbers place nothing, and a map's size
+        // that is not numeric sizes nothing. A graph's `size` is a node
+        // property, not a result column, so it must not be checked here.
+        if plot.kind == "map" {
+            for (name, column) in [("lat", &lat), ("lng", &lng), ("size", &plot.size)] {
+                let Some(column) = column else { continue };
+                if let Some((_, ty)) = available
+                    .iter()
+                    .find(|(c, _)| c.eq_ignore_ascii_case(column))
+                {
+                    if !is_numeric(ty) {
+                        diagnostics.push(Diagnostic {
+                            line: plot.line,
+                            col: plot.col,
+                            span: plot.span,
+                            message: format!(
+                                "map plot {:?} uses {name} = {column:?} ({ty}), which is not numeric",
+                                plot.name
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -2289,5 +2304,24 @@ plot "d" { type = "line" query = query.q x = t y = v width = "6" }
         );
         // A card needs no x or y.
         assert!(!has("requires x") && !has("requires y"), "{messages:?}");
+    }
+
+    #[test]
+    fn graph_plot_size_is_not_checked_as_map_column() {
+        let spec = validate_ok(
+            r#"
+query "g" { cypher = "MATCH (score:Node) RETURN score" }
+plot "net" {
+  type  = "graph"
+  query = query.g
+  size  = score
+}
+"#,
+        );
+        let diagnostics = check_columns(&spec, &|_| Ok(vec![("score".into(), "node".into())]));
+        assert!(
+            diagnostics.is_empty(),
+            "graph node property size should never be reported as a map column: {diagnostics:?}"
+        );
     }
 }

@@ -7,8 +7,13 @@ impl GraphCanvas {
     /// Show a new result. Relationship endpoints the result left out are
     /// fetched so every edge has both ends on the canvas.
     pub fn set_data(&mut self, data: GraphData, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let generation = self.load_gen;
+        self._load_task = None;
         self.explorer.forget_walks();
-        self.discover_analyses(window, cx);
+        if !self.compact {
+            self.discover_analyses(window, cx);
+        }
         self.set_path_view(false, cx);
         self.nodes.clear();
         self.edges.clear();
@@ -24,17 +29,25 @@ impl GraphCanvas {
             self.load(nodes, edges, cx);
             return;
         }
-        cx.spawn_in(window, async move |this, cx| {
+        // Clear the visual graph immediately while missing endpoints load so
+        // stale nodes from a previous query never linger or get clicked.
+        self.graph.update(cx, |graph, cx| {
+            graph.set_data(Graph::new(Vec::new(), Vec::new()), cx);
+        });
+        cx.notify();
+        self._load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let extra = smol::unblock(move || crate::db::nodes_by_id(&missing)).await;
             this.update(cx, |this, cx| {
+                if this.load_gen != generation {
+                    return;
+                }
                 if let Ok(extra) = extra {
                     nodes.extend(extra.nodes);
                 }
                 this.load(nodes, edges, cx);
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     pub(super) fn load(&mut self, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>, cx: &mut Context<Self>) {

@@ -187,7 +187,7 @@ enum InvestigateCommand {
         #[command(subcommand)]
         command: template::TemplateCommand,
     },
-    /// A kept template run: verify it, export it for a person to read, review its findings, and make the run again.
+    /// A kept template run: verify it, export it for a person to read, and make the run again.
     Report {
         #[command(subcommand)]
         command: report::ReportCommand,
@@ -679,15 +679,12 @@ fn run_plugin(command: PluginCommand) -> Result<Value, CliError> {
                 .ok_or_else(|| CliError::new("not_found", format!("no source {source:?}; see `khonsu source list`")))?;
             if let Some(db) = db.or_else(|| std::env::var_os("KHONSU_DB").map(PathBuf::from)) {
                 if khonsu_core::normalize_path(&db) != khonsu_core::normalize_path(&source.graph) {
-                    return Err(CliError::new(
-                        "usage",
-                        format!(
-                            "source {:?} writes to {}, not {}; add a source for that graph with `khonsu source add --db`",
-                            source.id,
-                            source.graph.display(),
-                            db.display()
-                        ),
-                    ));
+                    return Err(CliError::usage(format!(
+                        "source {:?} writes to {}, not {}; add a source for that graph with `khonsu source add --db`",
+                        source.id,
+                        source.graph.display(),
+                        db.display()
+                    )));
                 }
             }
             let mode = if incremental { SyncMode::Incremental } else { SyncMode::Full };

@@ -241,7 +241,8 @@ impl<'g> Merger<'g> {
         for edge in edges {
             last.insert(edge.id.clone(), edge);
         }
-        let existing = if last.is_empty() && !remove_stale {
+        let replaced_nodes = self.replaced_nodes()?;
+        let existing = if last.is_empty() && !remove_stale && replaced_nodes.is_empty() {
             HashMap::new()
         } else {
             self.existing_edges(known_patterns)?
@@ -268,40 +269,73 @@ impl<'g> Merger<'g> {
             let kid = self.scoped(&edge.id);
             kept.insert(kid.clone());
             self.patterns.insert(pattern.clone());
+            let desired_source = self.scoped(&edge.source);
+            let desired_target = self.scoped(&edge.target);
+            let desired_hash = properties_hash(&user_properties(&edge.properties));
             match existing.get(&kid) {
-                Some(old)
-                    if old.pattern == pattern
-                        && old.source == self.scoped(&edge.source)
-                        && old.target == self.scoped(&edge.target)
-                        && old.hash.as_deref() == Some(properties_hash(&user_properties(&edge.properties)).as_str()) =>
-                {
-                    self.stats.unchanged_edges += 1;
-                }
-                Some(old) => {
-                    deletes.entry(old.pattern.clone()).or_default().push((old.id, old.source_id));
-                    creates.push((edge, pattern));
+                Some(entries) => {
+                    // Keep at most one exact matching copy; delete any stale or duplicate copies.
+                    let mut kept_one = false;
+                    for old in entries {
+                        let matches = !kept_one
+                            && old.pattern == pattern
+                            && old.source == desired_source
+                            && old.target == desired_target
+                            && old.hash.as_deref() == Some(desired_hash.as_str());
+                        if matches {
+                            kept_one = true;
+                            self.stats.unchanged_edges += 1;
+                        } else {
+                            deletes.entry(old.pattern.clone()).or_default().push((old.id, old.source_id));
+                        }
+                    }
+                    if !kept_one {
+                        creates.push((edge, pattern));
+                    }
                 }
                 None => creates.push((edge, pattern)),
             }
         }
+        let mut migrated: Vec<RelationshipCreate> = Vec::new();
         if remove_stale {
-            for (kid, old) in &existing {
+            for (kid, entries) in &existing {
                 if !kept.contains(kid) {
-                    deletes.entry(old.pattern.clone()).or_default().push((old.id, old.source_id));
-                    self.stats.stale_edges_removed += 1;
+                    for old in entries {
+                        deletes.entry(old.pattern.clone()).or_default().push((old.id, old.source_id));
+                        self.stats.stale_edges_removed += 1;
+                    }
+                }
+            }
+        } else if !replaced_nodes.is_empty() {
+            // In incremental/append sync, migrate any existing un-resent edges
+            // attached to a node whose label changed so removing the superseded
+            // node does not silently drop live relationships.
+            let replaced_kids: BTreeSet<&str> = replaced_nodes.iter().map(|(_, kid, _)| kid.as_str()).collect();
+            for (kid, entries) in &existing {
+                if kept.contains(kid) {
+                    continue;
+                }
+                for old in entries {
+                    if replaced_kids.contains(old.source.as_str()) || replaced_kids.contains(old.target.as_str()) {
+                        if let Some((create, new_pattern)) = self.migrate_edge(old)? {
+                            self.patterns.insert(new_pattern);
+                            migrated.push(create);
+                            deletes.entry(old.pattern.clone()).or_default().push((old.id, old.source_id));
+                        }
+                    }
                 }
             }
         }
-        for (pattern, ids) in deletes {
-            self.graph.delete_relationships(&pattern.source_label, &pattern.rel_type, &pattern.target_label, &ids)?;
-        }
-        let mut batch = Vec::with_capacity(creates.len());
+        // Build and commit all relationship creations BEFORE deleting old copies so
+        // a mid-batch failure cannot silently leave existing edges deleted.
+        let mut batch = Vec::with_capacity(creates.len() + migrated.len());
         for (edge, pattern) in &creates {
             if let Some(create) = self.relationship_create(edge, pattern)? {
                 batch.push(create);
                 self.stats.edges_written += 1;
             }
         }
+        batch.extend(migrated);
         let mut batch = batch.into_iter().peekable();
         while batch.peek().is_some() {
             let chunk: Vec<_> = batch.by_ref().take(CHECKPOINT_EVERY).collect();
@@ -309,8 +343,13 @@ impl<'g> Merger<'g> {
             self.graph.create_relationships(chunk)?;
             self.wrote(written)?;
         }
+        for (pattern, ids) in deletes {
+            self.graph.delete_relationships(&pattern.source_label, &pattern.rel_type, &pattern.target_label, &ids)?;
+        }
         if remove_stale {
             self.remove_stale_nodes()?;
+        } else if !replaced_nodes.is_empty() {
+            self.remove_replaced_nodes(replaced_nodes)?;
         }
         if self.stats.nodes_written + self.stats.edges_written >= CHECKPOINT_AFTER {
             if let Err(error) = self.graph.checkpoint() {
@@ -322,41 +361,141 @@ impl<'g> Merger<'g> {
         Ok((self.stats, patterns))
     }
 
+    /// Nodes of this source that existed under a different label than the one
+    /// written in this sync: `(old_label, khonsu_id, internal_id)`.
+    fn replaced_nodes(&mut self) -> Result<Vec<(String, String, i64)>, QueryError> {
+        if self.labels.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.load_written_nodes()?;
+        let prefix = format!("{}/", self.source);
+        let candidates: Vec<(String, String, Option<i64>)> = self
+            .written_nodes
+            .iter()
+            .flatten()
+            .filter_map(|((label, kid), node)| {
+                let raw = kid.strip_prefix(&prefix)?;
+                let current = self.labels.get(raw)?;
+                (current != label).then(|| (label.clone(), kid.clone(), node.id))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(candidates.len());
+        for (label, kid, id) in candidates {
+            if let Some(id) = id {
+                out.push((label, kid, id));
+                continue;
+            }
+            // Created in an earlier batch of this same sync before changing label.
+            let query = format!(
+                "MATCH (n:{}) WHERE n.{ID_PROPERTY} = $kid RETURN id(n) AS i",
+                quote_ident(&label)
+            );
+            let params = BTreeMap::from([("kid".to_string(), Value::String(kid.clone()))]);
+            for row in self.graph.raw_cypher_named(&query, &params)? {
+                if let Some(Value::Int(id)) = row.get("i") {
+                    out.push((label.clone(), kid.clone(), *id));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn remove_replaced_nodes(&mut self, replaced: Vec<(String, String, i64)>) -> Result<(), QueryError> {
+        let mut by_label: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for (label, _, id) in replaced {
+            by_label.entry(label).or_default().push(id);
+        }
+        for (label, ids) in by_label {
+            self.graph.delete_nodes(&label, &ids)?;
+        }
+        Ok(())
+    }
+
+    /// Rebuilds an existing edge on the current (possibly relabeled) endpoints.
+    fn migrate_edge(&mut self, old: &ExistingEdge) -> Result<Option<(RelationshipCreate, EdgePattern)>, QueryError> {
+        let prefix = format!("{}/", self.source);
+        let (Some(src_raw), Some(dst_raw)) = (old.source.strip_prefix(&prefix), old.target.strip_prefix(&prefix)) else {
+            return Ok(None);
+        };
+        let (Some(source_label), Some(target_label)) = (self.label_of(src_raw)?, self.label_of(dst_raw)?) else {
+            return Ok(None);
+        };
+        let (Some(source), Some(target)) = (self.node_id(src_raw)?, self.node_id(dst_raw)?) else {
+            return Ok(None);
+        };
+        let query = format!(
+            "MATCH (a:{})-[r:{}]->(b:{}) WHERE id(r) = $id RETURN r",
+            quote_ident(&old.pattern.source_label),
+            quote_ident(&old.pattern.rel_type),
+            quote_ident(&old.pattern.target_label),
+        );
+        let params = BTreeMap::from([("id".to_string(), Value::Int(old.id))]);
+        let rows = self.graph.raw_cypher_named(&query, &params)?;
+        let Some(Value::Map(map)) = rows.first().and_then(|row| row.get("r")) else {
+            return Ok(None);
+        };
+        let properties: BTreeMap<String, Value> = map
+            .iter()
+            .filter(|(k, v)| !matches!(k.as_str(), "_id" | "type" | "source_id" | "target_id") && !matches!(v, Value::Null))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let pattern = EdgePattern {
+            source_label: source_label.clone(),
+            rel_type: old.pattern.rel_type.clone(),
+            target_label: target_label.clone(),
+        };
+        Ok(Some((
+            RelationshipCreate {
+                source_label,
+                source,
+                rel_type: old.pattern.rel_type.clone(),
+                target_label,
+                target,
+                properties,
+            },
+            pattern,
+        )))
+    }
+
     /// This source's relationships in the graph, by `khonsu_id`: one paged
-    /// read per pattern the source wrote before. With none on record (the source
-    /// was added again), one per relationship type, taking the labels from its
-    /// nodes: HawDB's statistics leave out patterns on a large graph, and missing a
-    /// relationship here means writing it a second time. Filtering by source in
-    /// the query costs a property read per relationship; the rows carry it instead.
-    fn existing_edges(&mut self, known_patterns: &[EdgePattern]) -> Result<HashMap<String, ExistingEdge>, QueryError> {
+    /// read per relationship type present in the graph (plus any known pattern
+    /// whose type might not yet appear), taking endpoint labels from internal
+    /// node IDs. Scanning by relationship type ensures stale or orphan edges
+    /// from previously failed syncs (whose patterns were never saved to
+    /// `source.patterns`) are still discovered and cleaned up.
+    fn existing_edges(&mut self, known_patterns: &[EdgePattern]) -> Result<HashMap<String, Vec<ExistingEdge>>, QueryError> {
         let columns = format!(
-            "WHERE id(r) >= $from RETURN id(r) AS i, id(a) AS ai, r.{SOURCE_PROPERTY} AS s, r.{ID_PROPERTY} AS k, \
+            "WHERE id(r) >= $from RETURN id(r) AS i, id(a) AS ai, id(b) AS bi, r.{SOURCE_PROPERTY} AS s, r.{ID_PROPERTY} AS k, \
              a.{ID_PROPERTY} AS a, b.{ID_PROPERTY} AS b, r.{HASH_PROPERTY} AS h ORDER BY i LIMIT {}",
             self.page
         );
-        // Each read, with its pattern if known, otherwise its relationship type.
-        let mut reads: Vec<(String, Result<EdgePattern, String>)> = Vec::new();
-        let mut labels: HashMap<String, String> = HashMap::new();
-        if known_patterns.is_empty() {
-            self.load_written_nodes()?;
-            let written = self.written_nodes.iter().flatten();
-            labels.extend(written.map(|((label, kid), _)| (kid.clone(), label.clone())));
-            for rel_type in self.graph.schema()?.relationship_types {
-                reads.push((format!("MATCH (a)-[r:{}]->(b) {columns}", quote_ident(&rel_type.name)), Err(rel_type.name)));
-            }
-        } else {
-            for pattern in known_patterns {
-                let matched = format!(
-                    "MATCH (a:{})-[r:{}]->(b:{}) {columns}",
-                    quote_ident(&pattern.source_label),
-                    quote_ident(&pattern.rel_type),
-                    quote_ident(&pattern.target_label)
-                );
-                reads.push((matched, Ok(pattern.clone())));
+        self.load_written_nodes()?;
+        self.node_index()?;
+        let mut labels_by_id: HashMap<i64, String> = HashMap::new();
+        for ((label, _), node) in self.written_nodes.iter().flatten() {
+            if let Some(id) = node.id {
+                labels_by_id.insert(id, label.clone());
             }
         }
-        let mut found = HashMap::new();
-        for (query, read) in reads {
+        if let Some(index) = &self.node_index {
+            for (id, label) in index.values() {
+                labels_by_id.entry(*id).or_insert_with(|| label.clone());
+            }
+        }
+        let mut rel_types: BTreeSet<String> = self
+            .graph
+            .schema()?
+            .relationship_types
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        for pattern in known_patterns {
+            rel_types.insert(pattern.rel_type.clone());
+        }
+        let mut found: HashMap<String, Vec<ExistingEdge>> = HashMap::new();
+        let mut seen_ids: BTreeSet<i64> = BTreeSet::new();
+        for rel_type in rel_types {
+            let query = format!("MATCH (a)-[r:{}]->(b) {columns}", quote_ident(&rel_type));
             for row in self.pages(&query)? {
                 let text = |column: &str| match row.get(column) {
                     Some(Value::String(s)) => Some(s.clone()),
@@ -365,33 +504,36 @@ impl<'g> Merger<'g> {
                 if text("s").as_deref() != Some(self.source.as_str()) {
                     continue;
                 }
-                let (Some(kid), Some(source), Some(target), Some(Value::Int(id)), Some(Value::Int(source_id))) = (text("k"), text("a"), text("b"), row.get("i"), row.get("ai")) else {
+                let (
+                    Some(kid),
+                    Some(source),
+                    Some(target),
+                    Some(Value::Int(id)),
+                    Some(Value::Int(source_id)),
+                    Some(Value::Int(target_id)),
+                ) = (text("k"), text("a"), text("b"), row.get("i"), row.get("ai"), row.get("bi"))
+                else {
                     continue;
                 };
-                let pattern = match &read {
-                    Ok(pattern) => pattern.clone(),
-                    Err(rel_type) => {
-                        let (Some(source_label), Some(target_label)) = (labels.get(&source), labels.get(&target)) else {
-                            continue;
-                        };
-                        EdgePattern {
-                            source_label: source_label.clone(),
-                            rel_type: rel_type.clone(),
-                            target_label: target_label.clone(),
-                        }
-                    }
+                if !seen_ids.insert(*id) {
+                    continue;
+                }
+                let (Some(source_label), Some(target_label)) = (labels_by_id.get(source_id), labels_by_id.get(target_id)) else {
+                    continue;
                 };
-                found.insert(
-                    kid,
-                    ExistingEdge {
-                        id: *id,
-                        source_id: *source_id,
-                        pattern,
-                        source,
-                        target,
-                        hash: text("h"),
-                    },
-                );
+                let pattern = EdgePattern {
+                    source_label: source_label.clone(),
+                    rel_type: rel_type.clone(),
+                    target_label: target_label.clone(),
+                };
+                found.entry(kid).or_default().push(ExistingEdge {
+                    id: *id,
+                    source_id: *source_id,
+                    pattern,
+                    source,
+                    target,
+                    hash: text("h"),
+                });
             }
         }
         Ok(found)
@@ -669,7 +811,27 @@ impl<'g> Merger<'g> {
 
 /// The `khonsu_synced_at` for a sync starting at `now`: later than any this
 /// source has written, so stamps only move forward even if the clock doesn't.
+///
+/// Uses the source's persisted `last_sync`/`runs` metadata when configured for
+/// this graph, avoiding an unindexed full-graph scan on every sync.
 pub fn next_sync_stamp(graph: &mut Graph, source: &str, now: i64) -> Result<i64, QueryError> {
+    let graph_path = crate::engine::normalize_path(graph.path());
+    let persisted = crate::settings::load_sources()
+        .into_iter()
+        .find(|s| s.id == source && crate::engine::normalize_path(&s.graph) == graph_path)
+        .and_then(|s| {
+            s.last_sync
+                .map(|ls| ls.at)
+                .into_iter()
+                .chain(s.runs.iter().map(|r| r.started_at))
+                .max()
+        });
+    if let Some(last) = persisted {
+        return Ok(now.max(last as i64 + 1));
+    }
+    if graph.schema()?.labels.is_empty() {
+        return Ok(now);
+    }
     let params = BTreeMap::from([("source".to_string(), Value::String(source.to_string()))]);
     let query = format!("MATCH (n {{{SOURCE_PROPERTY}: $source}}) RETURN max(n.{SYNCED_AT_PROPERTY}) AS last");
     let rows = graph.raw_cypher(&query, &params)?;

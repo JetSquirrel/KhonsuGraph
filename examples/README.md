@@ -29,7 +29,8 @@ in the [khonsugraph-marketplace](https://github.com/JetSquirrel/khonsugraph-mark
 repository; this assumes a checkout of it beside this one:
 
 ```sh
-khonsu plugin install aws --yes
+khonsu plugin install aws
+khonsu plugin approve aws            # run by a person after reviewing declared permissions
 khonsu graph init graphs/aws
 khonsu source add --db graphs/aws --plugin aws --name "shop account"   -c "fixture_dir=\"$PWD/../khonsugraph-marketplace/plugins/aws/tests/fixture\"" -c regions=us-east-1
 khonsu plugin sync --source shop-account

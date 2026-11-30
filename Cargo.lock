@@ -4722,12 +4722,10 @@ name = "khonsugraph"
 version = "0.3.0"
 dependencies = [
  "anyhow",
- "chrono",
  "directories",
  "embed-resource",
  "gpui-graph",
  "gpui-kit",
- "image",
  "khonsu-cli",
  "khonsu-core",
  "khonsu-dash",

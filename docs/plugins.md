@@ -133,9 +133,10 @@ Stream records in any order, then finish with `done`:
 {"type": "done", "nodes": 2, "edges": 1}
 ```
 
-A sync that ends without `done` is reported as failed. Records already
-written are kept and the next sync reconciles them. To fail on purpose, send
-`{"type": "error", "message": "..."}`; the person sees the message.
+A sync that ends without `done` or exits with a non-zero status is reported as
+failed. Records already written are kept and the next sync reconciles them. To
+fail on purpose, send `{"type": "error", "message": "..."}`; the person sees the
+message.
 
 A full sync removes records it did not see, so only finish with a plain `done`
 when you enumerated the whole source. If part of it could not be read and you
@@ -288,7 +289,8 @@ those. Leave a property out rather than sending `null`.
 ## Try it
 
 ```sh
-khonsu plugin install examples/plugins/folders --yes   # --yes approves its permissions
+khonsu plugin install examples/plugins/folders
+khonsu plugin approve folders         # run by a person after reviewing declared permissions
 khonsu plugin describe folders
 khonsu graph init graphs/files
 khonsu source add --db graphs/files --plugin folders --name repo -c root=. --test

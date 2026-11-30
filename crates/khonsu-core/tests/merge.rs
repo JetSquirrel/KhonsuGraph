@@ -277,6 +277,60 @@ fn an_edge_written_after_a_relabel_lands_on_the_current_node() {
     let (stats, _) = second.finish(false, &[]).unwrap();
     assert_eq!(stats.edges_written, 1, "{stats:?}");
     assert_eq!(count(&mut graph, "MATCH (:Alpha)-[r:ON_TEAM]->(:Team) RETURN count(r) AS c"), 1);
+    // Incremental relabel must remove the superseded old-label node so no duplicate khonsu_id remains.
+    assert_eq!(count(&mut graph, "MATCH (n:Zulu) RETURN count(n) AS c"), 0);
+    assert_eq!(count(&mut graph, "MATCH (n {khonsu_id: 'lab/p'}) RETURN count(n) AS c"), 1);
+}
+
+#[test]
+fn incremental_relabel_migrates_existing_unresent_edges_without_duplicates() {
+    let dir = TestDir::new();
+    let mut graph = Graph::create(dir.graph(), "test").unwrap();
+    let mut first = Merger::new(&mut graph, "lab", "test@0", 1);
+    first.add_node(NodeRecord { id: "team".into(), label: "Team".into(), properties: Map::new() }).unwrap();
+    first.add_node(NodeRecord { id: "p".into(), label: "Host".into(), properties: json!({"name": "p1"}).as_object().unwrap().clone() }).unwrap();
+    first.add_edge(EdgeRecord {
+        id: "p-team".into(),
+        source: "p".into(),
+        target: "team".into(),
+        rel_type: "ON_TEAM".into(),
+        properties: json!({"role": "primary"}).as_object().unwrap().clone(),
+    });
+    let (_, patterns) = first.finish(true, &[]).unwrap();
+
+    // Incremental sync sends only the relabeled node, not the edge.
+    let mut inc = Merger::new(&mut graph, "lab", "test@0", 2);
+    inc.add_node(NodeRecord { id: "p".into(), label: "Server".into(), properties: json!({"name": "p1"}).as_object().unwrap().clone() }).unwrap();
+    inc.finish(false, &patterns).unwrap();
+
+    assert_eq!(count(&mut graph, "MATCH (n:Host) RETURN count(n) AS c"), 0);
+    assert_eq!(count(&mut graph, "MATCH (n:Server) RETURN count(n) AS c"), 1);
+    assert_eq!(count(&mut graph, "MATCH (n {khonsu_id: 'lab/p'}) RETURN count(n) AS c"), 1);
+    assert_eq!(count(&mut graph, "MATCH (:Server)-[r:ON_TEAM {role: 'primary'}]->(:Team) RETURN count(r) AS c"), 1);
+}
+
+#[test]
+fn stale_edges_not_in_known_patterns_are_still_cleaned_up() {
+    let dir = TestDir::new();
+    let mut graph = Graph::create(dir.graph(), "test").unwrap();
+    let (_, known) = sync(&mut graph, "nfl", 1, 2, |i| i as i64, &[]);
+
+    // Simulate an edge left behind by a previously failed sync whose pattern
+    // was never persisted into `source.patterns` (`known`).
+    graph
+        .run(
+            Language::Cypher,
+            "MATCH (a:Player {khonsu_id: 'nfl/p0'}), (b:Team {khonsu_id: 'nfl/KC'}) \
+             CREATE (a)-[:LEAKED {khonsu_id: 'nfl/leaked-1', khonsu_source: 'nfl', khonsu_synced_at: 2}]->(b)",
+            &Map::new(),
+            QueryOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(count(&mut graph, "MATCH ()-[r:LEAKED]->() RETURN count(r) AS c"), 1);
+
+    let (stats, _) = sync(&mut graph, "nfl", 3, 2, |i| i as i64, &known);
+    assert_eq!(stats.stale_edges_removed, 1, "{stats:?}");
+    assert_eq!(count(&mut graph, "MATCH ()-[r:LEAKED]->() RETURN count(r) AS c"), 0);
 }
 
 /// Stale nodes are found by comparison, so a shared or earlier stamp can't keep one.

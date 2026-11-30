@@ -125,15 +125,16 @@ fn show(command: CommandStatus, skill: SkillStatus, window: &mut Window, cx: &mu
                                             .text_color(cx.theme().muted_foreground)
                                             .child(tr("setup.ai.other.description")),
                                     ),
-                                Some(
+                                Some({
+                                    let command_for_prompt = command.clone();
                                     Button::new("copy-brief")
                                         .small()
                                         .outline()
                                         .icon(IconName::Copy)
                                         .tooltip(tr("setup.ai.other.copy"))
-                                        .on_click(|_, window, cx| {
+                                        .on_click(move |_, window, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
-                                                setup::agent_prompt(),
+                                                setup::agent_prompt_for(&command_for_prompt),
                                             ));
                                             window.push_notification(
                                                 Notification::success(tr(
@@ -141,8 +142,8 @@ fn show(command: CommandStatus, skill: SkillStatus, window: &mut Window, cx: &mu
                                                 )),
                                                 cx,
                                             );
-                                        }),
-                                ),
+                                        })
+                                }),
                             )),
                     ),
             )

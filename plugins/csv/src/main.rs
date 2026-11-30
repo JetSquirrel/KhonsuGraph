@@ -153,6 +153,12 @@ fn describe() -> Describe {
         version: env!("CARGO_PKG_VERSION").into(),
         description: "Node and edge tables from local CSV files. One row is one node or one relationship.".into(),
         config: vec![
+            field(
+                "base_dir",
+                "Base directory",
+                FieldKind::File,
+                "Folder that relative CSV paths in node_file, edge_file, nodes and edges are resolved against",
+            ),
             field("node_file", "Node file", FieldKind::File, "CSV with one node per row"),
             field("node_label", "Node label", FieldKind::String, "Label for every node row, e.g. Host"),
             field(
@@ -831,5 +837,15 @@ mod tests {
         std::fs::write(dir.path().join("e.csv"), "from,to\na,b\n").unwrap();
         let err = run(dir.path(), serde_json::json!({"edge_file": "e.csv"})).unwrap_err();
         assert!(err.contains("e.csv") && err.contains("source"), "{err}");
+    }
+
+    #[test]
+    fn manifest_version_and_base_dir_match_describe() {
+        let manifest: khonsu_plugin_protocol::Manifest =
+            serde_json::from_str(include_str!("../khonsu-plugin.json")).unwrap();
+        assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
+        let desc = describe();
+        assert_eq!(desc.version, manifest.version);
+        assert!(desc.config.iter().any(|f| f.key == "base_dir"));
     }
 }

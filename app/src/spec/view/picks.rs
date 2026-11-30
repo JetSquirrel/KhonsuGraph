@@ -11,20 +11,6 @@ impl Dashboard {
             .is_some_and(|spec| spec.filters.iter().any(|f| f.plot == plot))
     }
 
-    /// The band a bar plot shows as picked: the value of a filter that picks
-    /// the plot's own x.
-    pub(super) fn picked_bands(&self, plot: &PreparedPlot) -> Vec<SharedString> {
-        let Some(spec) = self.spec.as_ref() else {
-            return Vec::new();
-        };
-        spec.filters
-            .iter()
-            .filter(|f| f.plot == plot.name && f.column.eq_ignore_ascii_case(&plot.label_name))
-            .find_map(|f| self.picks.get(&f.name))
-            .map(|pick| pick.values.iter().map(|value| SharedString::from(pick_text(value))).collect())
-            .unwrap_or_default()
-    }
-
     /// Pick `value` for `filter`: one that takes several adds it, or takes it
     /// out when it is in already; another replaces its pick, or with `toggle`
     /// clears it when `value` is what it has. Whether anything changed.
@@ -55,38 +41,6 @@ impl Dashboard {
             self.picks.insert(filter.name.clone(), pick);
             true
         }
-    }
-
-    /// A click on a pickable bar plot: the band under it becomes the pick —
-    /// or, when it is the band already picked, the pick is cleared.
-    pub(super) fn bar_clicked(&mut self, ix: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let plot = &self.plots[ix];
-        let Some(bounds) = self.plot_bounds.get(&plot.name).and_then(|cell| cell.get()) else {
-            return;
-        };
-        let local = point(position.x - bounds.origin.x, position.y - bounds.origin.y);
-        let Some(band) = GroupedBars::new("dashboard-hit", plot).band_at(local, bounds) else {
-            return;
-        };
-        let Some(result) = self.results.get(&plot.query).cloned() else {
-            return;
-        };
-        // The row the bar came from: the first whose x is the band.
-        let Some(x) = result
-            .columns
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(&plot.label_name))
-        else {
-            return;
-        };
-        let Some(row) = result.rows.iter().position(|row| {
-            row.get(x)
-                .is_some_and(|cell| cell.as_str() == band.as_ref())
-        }) else {
-            return;
-        };
-        let name = plot.name.clone();
-        self.pick_row(&name, &result, row, true, cx);
     }
 
     /// Pick, for every filter on `plot`, its column's value in `row`. With

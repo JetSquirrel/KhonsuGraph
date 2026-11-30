@@ -86,7 +86,8 @@ fn the_library_loads_the_pack_and_describes_a_concept() {
     assert_eq!(out["concept"]["name"], "Device");
     assert_eq!(out["concept"]["ancestors"], serde_json::json!(["Asset", "Entity"]));
     assert_eq!(out["concept"]["labels"][0]["label"], "Host");
-    assert!(out["drafts"].as_array().unwrap().iter().any(|d| d == "concept:Device"), "{out}");
+    assert_eq!(out["concept"]["status"], "certified");
+    assert!(out["drafts"].as_array().unwrap().is_empty(), "{out}");
 
     let (code, out) = env.khonsu(&["graph", "ontology", "describe", "--concept", "devise"]);
     assert_eq!(code, 1);
@@ -176,7 +177,7 @@ fn a_semantic_query_runs_in_the_ontologys_words() {
     assert_eq!(out["semantic"]["valid"], true);
     let written: Vec<&str> = out["semantic"]["replacements"].as_array().unwrap().iter().map(|r| r["written"].as_str().unwrap()).collect();
     assert!(written.contains(&"Device") && written.contains(&"runs_on"), "{out}");
-    assert!(out["semantic"]["drafts"].as_array().unwrap().iter().any(|d| d == "concept:Device"));
+    assert!(out["semantic"]["drafts"].as_array().unwrap().iter().any(|d| d == "mapping:label:Host"), "{out}");
 
     // Nothing in the graph is a Location: refused, not an empty answer.
     let (code, out) = env.khonsu(&["query", "-d", text(&db), "--semantic", "--ontology", &pack, "--cypher", "MATCH (l:Location) RETURN l"]);

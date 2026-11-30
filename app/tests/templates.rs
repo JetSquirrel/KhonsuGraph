@@ -311,7 +311,7 @@ fn a_step_that_cannot_run_is_reported_and_the_rest_still_run_and_nothing_is_writ
 }
 
 #[test]
-fn a_report_verifies_reviews_exports_and_replays() {
+fn a_report_verifies_exports_and_replays() {
     let env = Env::new();
     let db = env.infra("infra", &assets());
     let (report, snapshot, page, handoff) = (env.path("db.report.json"), env.path("db.snapshot.json"), env.path("db.md"), env.path("web.investigation"));
@@ -328,16 +328,7 @@ fn a_report_verifies_reviews_exports_and_replays() {
     assert_eq!((checked["ok"].as_bool(), checked["findings"].as_u64()), (Some(true), Some(5)), "{checked}");
     assert_eq!(checked["result_id"], result_id.as_str());
 
-    // People and agents add to it, and the file still verifies.
     let storefront = run["findings"][1]["finding_id"].as_str().unwrap();
-    env.ok(&["investigate", "report", "note", text(&report), "--hypothesis", "redis may hide this", "--by", "agent", "--finding", storefront]);
-    env.ok(&["investigate", "report", "review", text(&report), "--finding", storefront, "--state", "confirmed", "--by", "jet", "--note", "no fallback"]);
-    env.ok(&["investigate", "report", "note", text(&report), "--conclusion", "postgres failing takes the storefront down", "--by", "jet"]);
-    let (code, out) = env.khonsu(&["investigate", "report", "review", text(&report), "--finding", "finding:none", "--state", "rejected", "--by", "jet"]);
-    assert_eq!((code, out["error"]["kind"].as_str()), (1, Some("not_found")), "{out}");
-    let checked = env.ok(&["investigate", "report", "verify", text(&report)]);
-    assert_eq!((checked["ok"].as_bool(), checked["reviewed"].as_u64()), (Some(true), Some(1)), "{checked}");
-    assert_eq!(checked["result_id"], result_id.as_str(), "a review changes the file, not the result");
 
     // On unchanged data the run comes back the same.
     let replay = env.ok(&["investigate", "report", "replay", text(&report)]);
@@ -349,7 +340,7 @@ fn a_report_verifies_reviews_exports_and_replays() {
     let exported = env.ok(&["investigate", "report", "export", text(&report), "--markdown", text(&page), "--investigation", text(&handoff), "--finding", storefront]);
     assert_eq!(exported["verified"], true);
     let markdown = std::fs::read_to_string(&page).unwrap();
-    for part in ["# Investigation report: Blast radius of a service", "## Data gaps", "## Human conclusions", "## Hypotheses", "## Derived findings", "## Observations", "## Evidence", "## Action log", &result_id, "**confirmed** by jet", "redis may hide this"] {
+    for part in ["# Investigation report: Blast radius of a service", "## Data gaps", "## Derived findings", "## Observations", "## Evidence", "## Check and reproduce", &result_id] {
         assert!(markdown.contains(part), "the page lacks {part:?}");
     }
     let reopened = env.ok(&["investigate", "reopen", text(&handoff)]);
@@ -370,13 +361,12 @@ fn a_report_verifies_reviews_exports_and_replays() {
     assert_eq!(replay["added"], json!([]));
     assert_eq!(replay["unchanged"], 4);
 
-    // A file changed by hand is caught, and is not built on.
-    let tampered = std::fs::read_to_string(&report).unwrap().replace("\"confirmed\"", "\"rejected\"");
+    // A file changed by hand is caught with a proper JSON error envelope.
+    let tampered = std::fs::read_to_string(&report).unwrap().replace("\"Blast radius of a service\"", "\"Tampered\"");
     std::fs::write(&report, tampered).unwrap();
     let (code, checked) = env.khonsu(&["investigate", "report", "verify", text(&report)]);
-    assert_eq!((code, checked["ok"].as_bool()), (1, Some(false)), "{checked}");
-    let (code, out) = env.khonsu(&["investigate", "report", "note", text(&report), "--conclusion", "fine", "--by", "jet"]);
-    assert_eq!((code, out["error"]["kind"].as_str()), (1, Some("invalid")), "{out}");
+    assert_eq!((code, checked["error"]["kind"].as_str()), (1, Some("invalid")), "{checked}");
+    assert_eq!(checked["error"]["detail"]["ok"].as_bool(), Some(false), "{checked}");
     let (code, out) = env.khonsu(&["investigate", "report", "verify", text(&env.path("none.report.json"))]);
     assert_eq!((code, out["error"]["kind"].as_str()), (1, Some("not_found")), "{out}");
 }

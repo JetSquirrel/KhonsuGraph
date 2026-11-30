@@ -271,9 +271,16 @@ pub fn claude_skill_status() -> SkillStatus {
     let Ok(dir) = claude_skill_dir() else {
         return SkillStatus::NotInstalled;
     };
+    claude_skill_status_in(&dir)
+}
+
+fn claude_skill_status_in(dir: &Path) -> SkillStatus {
     match std::fs::read_to_string(dir.join("SKILL.md")) {
-        Ok(text) if text == SKILL => SkillStatus::Current(dir),
-        Ok(_) => SkillStatus::Outdated(dir),
+        Ok(text) if text == SKILL => match std::fs::read_to_string(dir.join("references/cli.md")) {
+            Ok(cli) if cli == SKILL_CLI_REFERENCE => SkillStatus::Current(dir.to_path_buf()),
+            _ => SkillStatus::Outdated(dir.to_path_buf()),
+        },
+        Ok(_) => SkillStatus::Outdated(dir.to_path_buf()),
         Err(_) => SkillStatus::NotInstalled,
     }
 }
@@ -291,11 +298,10 @@ fn install_skill_into(dir: &Path) -> Result<PathBuf> {
     Ok(dir.to_path_buf())
 }
 
-/// A brief to paste into any other agent: what the command is, where it is,
-/// and the habits that keep its answers honest. The full path goes in too,
-/// so it works even before the command is on the PATH.
-pub fn agent_prompt() -> String {
-    let command = match command_status() {
+/// A brief to paste into another agent. Reuse an already-probed command status
+/// so UI handlers can copy it without waiting for PATH discovery.
+pub fn agent_prompt_for(status: &CommandStatus) -> String {
+    let command = match status {
         CommandStatus::Installed(_) => "khonsu".to_string(),
         _ => command()
             .map(|cli| format!("\"{}\"", cli.display()))
@@ -312,10 +318,10 @@ pub fn agent_prompt() -> String {
          `{command} schema --db <graph>`.\n\
          - HawDB's Cypher has no labels(), and path variables only with shortestPath; \
          return whole nodes and relationships to get a graph back.\n\
-         - To follow a suspected chain within caps: `{command} explore --db <graph> --from <node> --to <node>`; \
+         - To follow a suspected chain within caps: `{command} graph explore --db <graph> --from <node> --to <node>`; \
          check `complete` before treating a missing path as an answer.\n\
-         - Validate a dashboard with `{command} check <file.dash> --db <graph>`; \
-         answer my comments on it with `{command} comments <file.dash>`.\n\
+         - Validate a dashboard with `{command} dash check <file.dash> --db <graph>`; \
+         answer my comments on it with `{command} dash comments <file.dash>`.\n\
          - Reads are the default. Answer from the values it returns, check `truncated`, \
          and say which query produced them.\n"
     )
@@ -333,19 +339,54 @@ mod tests {
         std::fs::write(dir.join("notes.md"), "mine").unwrap();
         std::fs::write(dir.join("SKILL.md"), "an older skill").unwrap();
 
+        assert_eq!(claude_skill_status_in(&dir), SkillStatus::Outdated(dir.clone()));
         install_skill_into(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("SKILL.md")).unwrap(), SKILL);
         assert!(dir.join("references/cli.md").exists());
         assert_eq!(std::fs::read_to_string(dir.join("notes.md")).unwrap(), "mine");
+        assert_eq!(claude_skill_status_in(&dir), SkillStatus::Current(dir.clone()));
+
+        // A stale or missing references/cli.md marks the skill outdated even
+        // when SKILL.md matches.
+        std::fs::write(dir.join("references/cli.md"), "stale cli docs").unwrap();
+        assert_eq!(claude_skill_status_in(&dir), SkillStatus::Outdated(dir.clone()));
+        std::fs::remove_file(dir.join("references/cli.md")).unwrap();
+        assert_eq!(claude_skill_status_in(&dir), SkillStatus::Outdated(dir.clone()));
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn the_prompt_names_commands_that_exist() {
-        let prompt = agent_prompt();
-        for command in ["--help", "open --state", "schema --db", "check ", "comments "] {
-            assert!(prompt.contains(command), "{command}");
+        let prompt = agent_prompt_for(&CommandStatus::Installed(PathBuf::from("khonsu")));
+        for invocation in [
+            "`khonsu --help`",
+            "`khonsu open --state`",
+            "`khonsu schema --db <graph>`",
+            "`khonsu graph explore --db <graph> --from <node> --to <node>`",
+            "`khonsu dash check <file.dash> --db <graph>`",
+            "`khonsu dash comments <file.dash>`",
+        ] {
+            assert!(prompt.contains(invocation), "missing invocation: {invocation}\n{prompt}");
         }
+        // Every backticked `khonsu <subcommand> ...` snippet must start with a
+        // real top-level command or `--help`.
+        let mut rest = prompt.as_str();
+        let mut checked = 0usize;
+        while let Some((_, after)) = rest.split_once('`') {
+            let Some((code, tail)) = after.split_once('`') else {
+                break;
+            };
+            rest = tail;
+            if let Some(args) = code.strip_prefix("khonsu ") {
+                let first = args.split_whitespace().next().unwrap_or("");
+                assert!(
+                    first == "--help" || khonsu_cli::is_command(first),
+                    "prompt teaches unknown top-level command in `{code}`"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 6, "expected at least 6 CLI invocations in prompt, found {checked}");
     }
 
     #[cfg(unix)]

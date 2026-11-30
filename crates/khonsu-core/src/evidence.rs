@@ -42,13 +42,12 @@ pub enum Confidence {
 impl Confidence {
     pub const ALL: [Confidence; 3] = [Confidence::Confirmed, Confidence::Inferred, Confidence::Unconfirmed];
 
-    /// A `confidence` value as written: the English words in any case, or
-    /// 已确认, 推断, 未确认.
+    /// A `confidence` value as written, in any case: `confirmed`, `inferred` or `unconfirmed`.
     pub fn parse(text: &str) -> Option<Self> {
-        match text.trim().to_lowercase().as_str() {
-            "confirmed" | "已确认" | "确认" => Some(Self::Confirmed),
-            "inferred" | "推断" => Some(Self::Inferred),
-            "unconfirmed" | "未确认" | "待确认" => Some(Self::Unconfirmed),
+        match text.trim().to_ascii_lowercase().as_str() {
+            "confirmed" => Some(Self::Confirmed),
+            "inferred" => Some(Self::Inferred),
+            "unconfirmed" => Some(Self::Unconfirmed),
             _ => None,
         }
     }
@@ -402,7 +401,15 @@ fn is_secret_name(name: &str) -> bool {
 
 fn mask_values(value: &Json) -> (Json, bool) {
     match value {
-        Json::String(text) if looks_like_a_secret(text) => (Json::String(REDACTED.into()), true),
+        Json::String(text) => {
+            if looks_like_a_secret(text) {
+                (Json::String(REDACTED.into()), true)
+            } else {
+                let cleaned = scrub(text);
+                let masked = cleaned != *text;
+                (Json::String(cleaned), masked)
+            }
+        }
         Json::Array(items) => {
             let cleaned: Vec<(Json, bool)> = items.iter().map(mask_values).collect();
             let masked = cleaned.iter().any(|(_, masked)| *masked);
@@ -497,8 +504,8 @@ mod tests {
         let record = for_edge(&plain, &[], &[]);
         assert_eq!(record.confidence, Field::Unknown, "a word it does not know is not a confidence");
         assert_eq!(record.evidence, Field::Unknown);
-        assert_eq!(Confidence::parse("已确认"), Some(Confidence::Confirmed));
-        assert_eq!(Confidence::parse(" 未确认 "), Some(Confidence::Unconfirmed));
+        assert_eq!(Confidence::parse("CONFIRMED"), Some(Confidence::Confirmed));
+        assert_eq!(Confidence::parse(" unconfirmed "), Some(Confidence::Unconfirmed));
     }
 
     #[test]
@@ -508,6 +515,7 @@ mod tests {
         assert_eq!(scrub("中文 and AKIA are fine"), "中文 and AKIA are fine");
         assert_eq!(masked("api_token", &json!("abc")), (json!("[redacted]"), true));
         assert_eq!(masked("name", &json!({"password": "x", "port": 80})), (json!({"password": "[redacted]", "port": 80}), true));
+        assert_eq!(masked("note", &json!("used AKIAIOSFODNN7EXAMPLE in prod")), (json!("used [redacted] in prod"), true));
         assert_eq!(masked("name", &json!("web")), (json!("web"), false));
     }
 

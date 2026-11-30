@@ -7,9 +7,10 @@
 //! dashboard's (read from the comments file, see `comments`), so a reply an
 //! agent writes shows up here while the card is open.
 
+use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IconName, Sizable};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -132,11 +133,21 @@ impl CommentCard {
                             .gap_1p5()
                             .items_center()
                             .text_xs()
-                            .child(if agent {
-                                crate::ui::agent_avatar::agent_avatar(&agent_name, px(16.), cx)
-                            } else {
-                                crate::ui::agent_avatar::person_avatar(px(16.), cx)
-                            })
+                            .child(
+                                div()
+                                    .size(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .bg(theme.secondary)
+                                    .text_color(if agent { theme.primary } else { muted })
+                                    .child(Icon::new(if agent {
+                                        AssetIcon::SquareTerminal
+                                    } else {
+                                        AssetIcon::UserRound
+                                    }).size(px(10.))),
+                            )
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(who))
                             .child(div().text_color(muted).child(at)),
                     )

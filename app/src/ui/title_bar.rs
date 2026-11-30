@@ -43,7 +43,7 @@ impl TitleBarView {
         };
         Theme::change(next, Some(window), cx);
         crate::ui::scale::apply(cx);
-        let _ = crate::prefs::set("theme", if next.is_dark() { "dark" } else { "light" });
+        let _ = khonsu_core::settings::Settings::set_value("theme", if next.is_dark() { "dark" } else { "light" });
     }
 
     fn toggle_language(_: &ClickEvent, _: &mut Window, cx: &mut App) {

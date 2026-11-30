@@ -19,10 +19,15 @@
 //! comments and map literals, and only look inside `(...)` and `[...]` that
 //! are patterns. What they cannot read is left alone, never guessed at.
 
-use crate::ontology::Library;
+use crate::ontology::{Library, Status};
 use crate::schema::GraphSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Above this relationship count, HawDB's `system.graph_statistics` may omit
+/// some `(source_label, target_label)` patterns, so pattern mismatches are
+/// downgraded from hard errors to warnings.
+const LARGE_GRAPH_RELATIONSHIPS: u64 = 10_000;
 
 /// A label or type in a statement, where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +53,8 @@ struct Rel {
     forward: Option<bool>,
     /// A `*` with no upper bound.
     unbounded: bool,
+    /// A variable-length pattern that may traverse more than 1 hop (e.g. `*1..3`, `*2`).
+    multi_hop: bool,
 }
 
 /// One chain of nodes and relationships, `(a)-[r]->(b)<-[s]-(c)`.
@@ -74,13 +81,38 @@ fn past_quote(bytes: &[u8], at: usize) -> usize {
     (i + 1).min(bytes.len())
 }
 
+/// True when the `{` at `at` opens a Cypher subquery block (`CALL { ... }`,
+/// `EXISTS { ... }`, `COUNT { ... }`, `COLLECT { ... }`) rather than a map literal.
+fn is_subquery_brace(bytes: &[u8], at: usize) -> bool {
+    let mut end = at;
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start == end {
+        return false;
+    }
+    let word = String::from_utf8_lossy(&bytes[start..end]);
+    word.eq_ignore_ascii_case("CALL")
+        || word.eq_ignore_ascii_case("EXISTS")
+        || word.eq_ignore_ascii_case("COUNT")
+        || word.eq_ignore_ascii_case("COLLECT")
+}
+
 /// The statement with strings, comments and map literals blanked out to
-/// spaces, byte for byte, so positions stay the same.
+/// spaces, byte for byte, so positions stay the same. Subquery blocks
+/// (`CALL { ... }`, `EXISTS { ... }`) are preserved so patterns inside them
+/// are still rewritten and validated.
 fn blanked(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut out = bytes.to_vec();
     let mut i = 0;
-    let mut braces = 0usize;
+    // Stack of open `{` blocks: `true` means map literal (blanked), `false` means subquery (kept).
+    let mut brace_stack: Vec<bool> = Vec::new();
+    let mut blank_depth = 0usize;
     while i < bytes.len() {
         let blank = |out: &mut Vec<u8>, from: usize, to: usize| out[from..to.min(bytes.len())].iter_mut().for_each(|b| *b = b' ');
         match bytes[i] {
@@ -89,7 +121,13 @@ fn blanked(text: &str) -> Vec<u8> {
                 blank(&mut out, i, end);
                 i = end;
             }
-            b'`' => i = past_quote(bytes, i),
+            b'`' => {
+                let end = past_quote(bytes, i);
+                if blank_depth > 0 {
+                    blank(&mut out, i, end);
+                }
+                i = end;
+            }
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
                 let end = bytes[i..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |p| i + p);
                 blank(&mut out, i, end);
@@ -101,17 +139,25 @@ fn blanked(text: &str) -> Vec<u8> {
                 i = end;
             }
             b'{' => {
-                braces += 1;
-                out[i] = b' ';
+                let should_blank = blank_depth > 0 || !is_subquery_brace(&out, i);
+                brace_stack.push(should_blank);
+                if should_blank {
+                    blank_depth += 1;
+                    out[i] = b' ';
+                }
                 i += 1;
             }
-            b'}' if braces > 0 => {
-                braces -= 1;
-                out[i] = b' ';
+            b'}' => {
+                if let Some(was_blanked) = brace_stack.pop() {
+                    if was_blanked {
+                        blank_depth = blank_depth.saturating_sub(1);
+                        out[i] = b' ';
+                    }
+                }
                 i += 1;
             }
             _ => {
-                if braces > 0 {
+                if blank_depth > 0 {
                     out[i] = b' ';
                 }
                 i += 1;
@@ -205,10 +251,12 @@ fn rel_at(text: &str, bytes: &[u8], at: usize) -> Option<(Rel, usize)> {
         }
         if bytes.get(j) == Some(&b'*') {
             let range = String::from_utf8_lossy(&bytes[j + 1..inner_end]).replace(' ', "");
-            rel.unbounded = match range.split_once("..") {
-                Some((_, upper)) => upper.is_empty(),
-                None => range.is_empty(),
+            let (unbounded, multi_hop) = match range.split_once("..") {
+                Some((_, upper)) => (upper.is_empty(), upper.is_empty() || upper.parse::<usize>().is_ok_and(|u| u > 1)),
+                None => (range.is_empty(), range.is_empty() || range.parse::<usize>().is_ok_and(|u| u > 1)),
             };
+            rel.unbounded = unbounded;
+            rel.multi_hop = multi_hop;
         }
         i = skip_space(bytes, close + 1);
         if bytes.get(i) != Some(&b'-') {
@@ -296,6 +344,7 @@ fn chains(text: &str) -> Vec<Chain> {
                 }
                 depth += 1;
             }
+            b'}' => clause = None,
             b')' => depth = depth.saturating_sub(1),
             _ => {}
         }
@@ -350,6 +399,7 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
     let mut replacements: BTreeMap<(String, String), Replacement> = BTreeMap::new();
     let mut missing = BTreeSet::new();
     let (mut concepts, mut relationships) = (Vec::new(), Vec::new());
+    let mut draft_mappings = BTreeSet::new();
     for chain in chains(text) {
         for node in &chain.nodes {
             // `(n:A:B)` is already a union; each part is widened, and the
@@ -363,7 +413,12 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
                 match library.concept(&name.text) {
                     Some(concept) => {
                         let concept = concept.value.name.clone();
-                        let mut labels: Vec<String> = library.labels_for(&concept).into_iter().map(|(l, _)| l).filter(|l| present_labels.contains(l.as_str())).collect();
+                        let mapped_labels: Vec<(String, _)> = library
+                            .labels_for(&concept)
+                            .into_iter()
+                            .filter(|(l, _)| present_labels.contains(l.as_str()))
+                            .collect();
+                        let mut labels: Vec<String> = mapped_labels.iter().map(|(l, _)| l.clone()).collect();
                         if present_labels.contains(name.text.as_str()) && !labels.contains(&name.text) {
                             labels.push(name.text.clone());
                         }
@@ -372,6 +427,11 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
                         if labels.is_empty() {
                             missing.insert(concept.clone());
                             continue;
+                        }
+                        for (label, mapped) in &mapped_labels {
+                            if mapped.status == Status::Draft {
+                                draft_mappings.insert(format!("mapping:label:{label}"));
+                            }
                         }
                         concepts.push(concept.clone());
                         if labels != [name.text.clone()] {
@@ -400,10 +460,20 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
                 match library.relationship(&name.text) {
                     Some(relationship) if !present_types.contains(name.text.as_str()) => {
                         let relationship = relationship.value.name.clone();
-                        let types: Vec<String> = library.types_for(&relationship).into_iter().map(|(t, _)| t).filter(|t| present_types.contains(t.as_str())).collect();
+                        let mapped_types: Vec<(String, _)> = library
+                            .types_for(&relationship)
+                            .into_iter()
+                            .filter(|(t, _)| present_types.contains(t.as_str()))
+                            .collect();
+                        let types: Vec<String> = mapped_types.iter().map(|(t, _)| t.clone()).collect();
                         if types.is_empty() {
                             missing.insert(relationship.clone());
                             continue;
+                        }
+                        for (rel_type, mapped) in &mapped_types {
+                            if mapped.status == Status::Draft {
+                                draft_mappings.insert(format!("mapping:type:{rel_type}"));
+                            }
                         }
                         relationships.push(relationship.clone());
                         changed = true;
@@ -430,7 +500,9 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
     for (start, end, new) in edits {
         out.replace_range(start..end, &new);
     }
-    Ok(Rewritten { text: out, replacements: replacements.into_values().collect(), drafts: library.drafts(&concepts, &relationships) })
+    let mut drafts: BTreeSet<String> = library.drafts(&concepts, &relationships).into_iter().collect();
+    drafts.extend(draft_mappings);
+    Ok(Rewritten { text: out, replacements: replacements.into_values().collect(), drafts: drafts.into_iter().collect() })
 }
 
 /// Something a statement asks that the graph cannot match, or that costs
@@ -478,13 +550,19 @@ pub fn validate(schema: &GraphSchema, text: &str) -> Vec<Issue> {
                 issues.insert(issue("warning", "unbounded", "a variable-length pattern has no upper bound: HawDB stops at 256 hops and fails rather than say there is no path; give one, such as *1..6".into(), Vec::new()));
             }
         }
-        // Each hop between labelled ends, against the patterns the graph holds.
+        // Each single-hop pattern between labelled ends, against the patterns the graph holds.
+        let large_graph = schema.relationship_count >= LARGE_GRAPH_RELATIONSHIPS;
         for (k, rel) in chain.rels.iter().enumerate() {
             let (a, b) = (&chain.nodes[k], &chain.nodes[k + 1]);
-            if a.labels.is_empty() || b.labels.is_empty() || rel.types.is_empty() || rel.unbounded || rel.forward.is_none() {
+            if a.labels.is_empty() || b.labels.is_empty() || rel.types.is_empty() || rel.unbounded || rel.multi_hop || rel.forward.is_none() {
                 continue;
             }
             let (from, to) = if rel.forward == Some(true) { (a, b) } else { (b, a) };
+            // Skip pattern checking if any involved relationship type has no recorded
+            // patterns in system.graph_statistics (incomplete statistics).
+            if rel.types.iter().filter_map(|t| types.get(t.text.as_str())).any(|patterns| patterns.is_empty()) {
+                continue;
+            }
             let mut forward_hit = false;
             let mut backward_hit = false;
             for t in rel.types.iter().filter_map(|t| types.get(t.text.as_str())) {
@@ -501,10 +579,11 @@ pub fn validate(schema: &GraphSchema, text: &str) -> Vec<Issue> {
             let shown = |node: &Node| node.labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(":");
             let via = rel.types.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("|");
             let pattern = format!("(:{})-[:{via}]->(:{})", shown(from), shown(to));
+            let severity = if large_graph { "warning" } else { "error" };
             if backward_hit {
-                issues.insert(issue("error", "wrong_direction", format!("the graph holds {via} only the other way round from {pattern}"), Vec::new()));
+                issues.insert(issue(severity, "wrong_direction", format!("the graph holds {via} only the other way round from {pattern}"), Vec::new()));
             } else {
-                issues.insert(issue("error", "no_such_pattern", format!("the graph holds no {pattern}"), Vec::new()));
+                issues.insert(issue(severity, "no_such_pattern", format!("the graph holds no {pattern}"), Vec::new()));
             }
         }
     }
@@ -569,7 +648,9 @@ mod tests {
         assert_eq!(rewritten.text, "MATCH (p:Process)-[:EXEC_ON|RAN_ON]->(d:Host:Server) WHERE d.name = 'a:Device' RETURN d");
         let written: Vec<&str> = rewritten.replacements.iter().map(|r| r.written.as_str()).collect();
         assert_eq!(written, ["Device", "Process", "runs_on"]);
-        assert!(rewritten.drafts.contains(&"concept:Device".to_string()));
+        assert!(!rewritten.drafts.contains(&"concept:Device".to_string()), "{:?}", rewritten.drafts);
+        assert!(rewritten.drafts.contains(&"mapping:label:Host".to_string()), "{:?}", rewritten.drafts);
+        assert!(rewritten.drafts.contains(&"mapping:type:RAN_ON".to_string()), "{:?}", rewritten.drafts);
     }
 
     #[test]
@@ -605,5 +686,21 @@ mod tests {
         // A function call is not a node pattern.
         assert!(kinds("MATCH (p:Process) RETURN count(p) AS n").is_empty());
         assert!(kinds("MATCH p = shortestPath((u:User)-[:STARTED*..4]->(h:Process)) RETURN p").is_empty());
+        // Bounded multi-hop between labels with no 1-hop pattern must not be rejected as no_such_pattern.
+        assert!(kinds("MATCH (u:User)-[:STARTED*1..3]->(h:Host) RETURN h").is_empty());
+        // CALL { ... } and EXISTS { ... } subqueries are validated and rewritten rather than blanked.
+        assert_eq!(kinds("CALL { MATCH (n:Ghost) RETURN n } RETURN n"), ["unknown_label"]);
+        assert_eq!(kinds("MATCH (u:User) WHERE EXISTS { MATCH (u)-[:NOPE]->(h:Host) } RETURN u"), ["unknown_type"]);
+        let rewritten_call = rewrite(&library(), &schema(), "CALL { MATCH (d:Device) RETURN d } RETURN d").unwrap();
+        assert_eq!(rewritten_call.text, "CALL { MATCH (d:Host:Server) RETURN d } RETURN d");
+        // Incomplete statistics on large graphs downgrade pattern errors to warnings; missing patterns are skipped.
+        let mut large = schema();
+        large.relationship_count = LARGE_GRAPH_RELATIONSHIPS;
+        let large_issues = validate(&large, "MATCH (u:User)-[:RAN_ON]->(h:Host) RETURN h");
+        assert_eq!(large_issues.len(), 1);
+        assert_eq!((large_issues[0].kind.as_str(), large_issues[0].severity.as_str()), ("no_such_pattern", "warning"));
+        let mut no_patterns = schema();
+        no_patterns.relationship_types[0].patterns.clear();
+        assert!(validate(&no_patterns, "MATCH (u:User)-[:RAN_ON]->(h:Host) RETURN h").is_empty());
     }
 }

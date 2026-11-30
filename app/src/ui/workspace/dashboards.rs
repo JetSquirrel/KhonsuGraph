@@ -10,15 +10,8 @@ impl Workspace {
         let title = crate::spec::tabs::title_for(&path);
         let host = cx.new(|cx| Dashboard::new(id, path.clone(), cx));
         let events = cx.subscribe_in(&host, window, |this, _, event, window, cx| match event {
-            DashboardEvent::OpenSql { sql } => {
-                // A dashboard query opened for editing: Cypher unless it
-                // reads like SQL.
-                let language = if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
-                    Language::Sql
-                } else {
-                    Language::Cypher
-                };
-                this.add_tab(language, Some(sql), window, cx);
+            DashboardEvent::OpenQuery { language, text } => {
+                this.add_tab(*language, Some(text), window, cx);
             }
         });
         self.tabs.push(WorkspaceTab::Dashboard(DashboardTab {
@@ -90,18 +83,9 @@ impl Workspace {
         .detach();
     }
 
-    /// An agent's presence on a spec reaches every tab showing it.
-    pub fn apply_presence(&mut self, update: &crate::spec::presence::Update, cx: &mut Context<Self>) {
-        let path = PathBuf::from(&update.path);
-        for tab in &self.tabs {
-            if let WorkspaceTab::Dashboard(tab) = tab {
-                if same_file(&tab.path, &path) {
-                    tab.host.update(cx, |dashboard, cx| dashboard.apply_presence(update, cx));
-                }
-            }
-        }
-        cx.notify();
-    }
+    /// Agent presence UI has been removed; keep a no-op handler for the
+    /// legacy IPC message until Stage 2 retires `Message::Presence`.
+    pub fn apply_presence(&mut self, _update: &khonsu_dash::presence::Update, _cx: &mut Context<Self>) {}
 
     pub(super) fn save_active_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(host) = self.tabs.get(self.active).and_then(WorkspaceTab::as_dashboard).map(|t| t.host.clone()) else {

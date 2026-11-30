@@ -601,6 +601,7 @@ pub fn check(library: &Library, schema: &GraphSchema, terms: &[String]) -> Cover
     let type_counts: BTreeMap<&str, u64> = schema.relationship_types.iter().map(|t| (t.name.as_str(), t.count)).collect();
     let mut out = Vec::new();
     let (mut concepts, mut relationships) = (Vec::new(), Vec::new());
+    let mut draft_mappings = BTreeSet::new();
     for term in terms {
         let matches = resolve(library, term);
         let mut found = BTreeMap::new();
@@ -608,18 +609,24 @@ pub fn check(library: &Library, schema: &GraphSchema, terms: &[String]) -> Cover
         for m in &matches {
             if m.kind == "concept" {
                 concepts.push(m.name.clone());
-                for (label, _) in library.labels_for(&m.name) {
+                for (label, mapped) in library.labels_for(&m.name) {
                     mapped_any = true;
                     if let Some(count) = label_counts.get(label.as_str()).filter(|count| **count > 0) {
                         found.insert(("label".to_string(), label.clone()), *count);
+                        if mapped.status == Status::Draft {
+                            draft_mappings.insert(format!("mapping:label:{label}"));
+                        }
                     }
                 }
             } else {
                 relationships.push(m.name.clone());
-                for (rel_type, _) in library.types_for(&m.name) {
+                for (rel_type, mapped) in library.types_for(&m.name) {
                     mapped_any = true;
                     if let Some(count) = type_counts.get(rel_type.as_str()).filter(|count| **count > 0) {
                         found.insert(("type".to_string(), rel_type.clone()), *count);
+                        if mapped.status == Status::Draft {
+                            draft_mappings.insert(format!("mapping:type:{rel_type}"));
+                        }
                     }
                 }
             }
@@ -643,7 +650,9 @@ pub fn check(library: &Library, schema: &GraphSchema, terms: &[String]) -> Cover
         });
     }
     let covered = out.iter().filter(|t| t.missing.is_none()).count();
-    Coverage { total: out.len(), covered, terms: out, drafts: library.drafts(&concepts, &relationships) }
+    let mut drafts: BTreeSet<String> = library.drafts(&concepts, &relationships).into_iter().collect();
+    drafts.extend(draft_mappings);
+    Coverage { total: out.len(), covered, terms: out, drafts: drafts.into_iter().collect() }
 }
 
 /// One step of a path between concepts.
@@ -724,7 +733,11 @@ pub fn graph_paths(library: &Library, schema: &GraphSchema, from: &str, to: &str
             out.push(Route { steps, pattern: Some(pattern) });
         }
     }
-    out.sort_by_key(|p| p.steps.len());
+    if let Some(min_hops) = out.iter().map(|p| p.steps.len()).min() {
+        out.retain(|p| p.steps.len() == min_hops);
+    }
+    out.sort();
+    out.dedup();
     out.truncate(MAX_PATHS);
     out
 }
@@ -746,6 +759,9 @@ fn cypher_pattern(steps: &[Step]) -> String {
 /// visiting no node twice, up to [`MAX_PATHS`]. A start that is already
 /// reached gives no path: there is nothing to walk.
 fn shortest(start: &str, max_hops: usize, reached: impl Fn(&str) -> bool, edges: impl Fn(&str) -> Vec<Step>) -> Vec<Vec<Step>> {
+    if reached(start) {
+        return Vec::new();
+    }
     let mut frontier: Vec<Vec<Step>> = vec![Vec::new()];
     for _ in 0..max_hops {
         let mut next = Vec::new();
@@ -754,7 +770,7 @@ fn shortest(start: &str, max_hops: usize, reached: impl Fn(&str) -> bool, edges:
             let at = path.last().map(|s| s.to.clone()).unwrap_or_else(|| start.to_string());
             let visited: BTreeSet<&str> = std::iter::once(start).chain(path.iter().map(|s| s.to.as_str())).collect();
             for step in edges(&at) {
-                if visited.contains(step.to.as_str()) && !reached(&step.to) {
+                if visited.contains(step.to.as_str()) {
                     continue;
                 }
                 let mut longer = path.clone();
@@ -826,6 +842,12 @@ mod tests {
         assert!(library.is_a("IPAddress", "Identifier"));
         assert!(!library.is_a("Identifier", "Entity"));
         assert_eq!(library.versions[0].id, "khonsu-core");
+        assert!(library.concepts().all(|c| c.value.status == Status::Certified));
+        assert!(library.relationships().all(|r| r.value.status == Status::Certified));
+        // Built-in synonyms do not conflict with built-in names or with each other.
+        assert_eq!(resolve(&library, "resource").len(), 1);
+        assert_eq!(resolve(&library, "address").len(), 1);
+        assert_eq!(resolve(&library, "started").len(), 1);
     }
 
     #[test]
@@ -859,7 +881,10 @@ mod tests {
         assert_eq!(missing, [None, None, Some("not_in_graph"), Some("unknown_term"), Some("no_mapping")]);
         assert_eq!((coverage.covered, coverage.total), (2, 5));
         assert!(!coverage.complete());
-        assert!(coverage.drafts.contains(&"concept:Device".to_string()));
+        // Built-in core concepts are certified; the uncertified Host/User mappings are reported as drafts.
+        assert!(!coverage.drafts.contains(&"concept:Device".to_string()), "{:?}", coverage.drafts);
+        assert!(coverage.drafts.contains(&"mapping:label:Host".to_string()), "{:?}", coverage.drafts);
+        assert!(coverage.drafts.contains(&"mapping:label:User".to_string()), "{:?}", coverage.drafts);
     }
 
     #[test]
@@ -871,6 +896,8 @@ mod tests {
         // Person is an Agent, which holds an Account: one hop, against nothing.
         let paths = declared_paths(&library, "Person", "Account", 3);
         assert!(paths.iter().any(|p| p.steps.len() == 1 && p.steps[0].via == "holds" && !p.steps[0].reverse));
+        // Start already reached returns no path (not a self-loop/cycle).
+        assert!(declared_paths(&library, "Process", "Process", 3).is_empty());
     }
 
     #[test]
