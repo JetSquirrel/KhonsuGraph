@@ -1,11 +1,11 @@
-//! `khonsu investigate report`: check a kept template run, read it, review it, and make
+//! `khonsu investigate report`: check a kept template run, export it, and make
 //! it again. See `khonsu_core::report` and `docs/reports.md`.
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use clap::{Args, Subcommand, ValueEnum};
-use khonsu_core::report::{self, NoteKind, Report, ReviewState};
+use clap::{Args, Subcommand};
+use khonsu_core::report::Report;
 use khonsu_core::{normalize_path, settings, AccessMode, Graph};
 use serde_json::{json, Value};
 
@@ -19,10 +19,6 @@ pub enum ReportCommand {
     Export(ExportArgs),
     /// Make the run again and say which findings are the same, new or gone. The report is not changed.
     Replay(ReplayArgs),
-    /// Record what a person decided about a finding.
-    Review(ReviewArgs),
-    /// Add a hypothesis (suspected, not shown) or a conclusion (what a person decided).
-    Note(NoteArgs),
 }
 
 #[derive(Args)]
@@ -64,48 +60,6 @@ pub struct ReplayArgs {
     params: Vec<String>,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum StateArg {
-    Confirmed,
-    Rejected,
-    NeedsMore,
-}
-
-#[derive(Args)]
-pub struct ReviewArgs {
-    /// The report file.
-    file: PathBuf,
-    /// The finding's ID.
-    #[arg(long)]
-    finding: String,
-    #[arg(long, value_enum)]
-    state: StateArg,
-    /// Who decided.
-    #[arg(long)]
-    by: String,
-    /// Why, in a line. Leave out anything secret.
-    #[arg(long)]
-    note: Option<String>,
-}
-
-#[derive(Args)]
-pub struct NoteArgs {
-    /// The report file.
-    file: PathBuf,
-    /// Something suspected that the report does not show.
-    #[arg(long, conflicts_with = "conclusion", required_unless_present = "conclusion")]
-    hypothesis: Option<String>,
-    /// What a person decided.
-    #[arg(long)]
-    conclusion: Option<String>,
-    /// Who it is from.
-    #[arg(long)]
-    by: String,
-    /// The finding it is about, when it is about one.
-    #[arg(long)]
-    finding: Option<String>,
-}
-
 pub fn report(command: ReportCommand) -> Result<Value, CliError> {
     match command {
         ReportCommand::Verify(args) => {
@@ -116,31 +70,18 @@ pub fn report(command: ReportCommand) -> Result<Value, CliError> {
             out["created_at"] = json!(report.created_at);
             out["complete"] = json!(report.run.complete);
             out["findings"] = json!(report.run.findings.len());
-            out["reviewed"] = json!(report.reviews.len());
-            // A script must not take a changed file for a good one.
-            out["failed"] = json!(checked.problems);
+            if !checked.ok {
+                return Err(CliError {
+                    kind: "invalid".into(),
+                    message: checked.problems.join(" "),
+                    detail: Box::new(out),
+                    code: 1,
+                });
+            }
             Ok(out)
         }
         ReportCommand::Export(args) => export(args),
         ReportCommand::Replay(args) => replay(args),
-        ReportCommand::Review(args) => {
-            let state = match args.state {
-                StateArg::Confirmed => ReviewState::Confirmed,
-                StateArg::Rejected => ReviewState::Rejected,
-                StateArg::NeedsMore => ReviewState::NeedsMore,
-            };
-            let (_, saved) = report::update(&args.file, |report| report.review(&args.finding, state, &args.by, args.note.as_deref()))?;
-            Ok(json!({ "reviewed": args.finding, "review": saved.reviews.get(&args.finding), "digest": saved.digest }))
-        }
-        ReportCommand::Note(args) => {
-            let (kind, text) = match (&args.hypothesis, &args.conclusion) {
-                (Some(text), _) => (NoteKind::Hypothesis, text),
-                (_, Some(text)) => (NoteKind::Conclusion, text),
-                _ => return Err(CliError::usage("give --hypothesis or --conclusion")),
-            };
-            let (note_id, saved) = report::update(&args.file, |report| report.note(kind, text, &args.by, args.finding.as_deref()))?;
-            Ok(json!({ "noted": saved.notes.iter().find(|note| note.note_id == note_id), "digest": saved.digest }))
-        }
     }
 }
 

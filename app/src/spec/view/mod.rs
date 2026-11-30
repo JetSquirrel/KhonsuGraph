@@ -5,55 +5,37 @@
 //! connection, and lays the plots out on a twelve-column grid: each plot
 //! spans its `width`, plots fill a row left to right and wrap, and each row is
 //! one panel of a vertical resizable stack — the row heights are the user's
-//! to drag, and a stack taller than the tab scrolls. The data a plot draws is
-//! `prepare`'s business; the view only renders what it prepares. A plot whose
-//! query failed, or whose columns do not resolve, shows the reason in its own
-//! panel: one bad plot never takes the dashboard down. And a reload follows
-//! the app rule: a spec that no longer validates never replaces a working
-//! dashboard — the previous one stays up and the reason appears above it.
+//! to drag, and a stack taller than the tab scrolls. Supported panels are
+//! `graph`, `table`, `card`, and `text`; legacy BI/map plot types degrade
+//! cleanly to a table fallback.
 //!
-//! One chart note: the catalog's `BarChart` and `LineChart` draw a single
-//! series and its one multi-series chart fills areas, so every `bar`, a
-//! pivoted `line` and every `scatter` are drawn by the plots in `plot.rs` —
-//! grouped bars, bare lines, unconnected dots — on the same primitives the
-//! catalog charts compose.
-//!
-//! A `filter` block makes a plot pickable: a click on a bar, or on a table's
-//! row, picks a value, and every query that reads `$name` re-runs with it —
-//! only those, and only when the SQL they would run has changed; the picking
-//! plot's own queries never narrow (see `filter.rs`). The picks show as chips
-//! above the plots, each clearing its own; a click on the picked bar again
-//! clears it too.
+//! A `filter` block makes a plot pickable: a click on a table row or a graph
+//! node picks a value, and every query that reads `$name` re-runs with it —
+//! only those, and only when the statement they would run has changed; the
+//! picking plot's own queries never narrow (see `filter.rs`). The picks show
+//! as chips above the plots, each clearing its own.
 //!
 //! The toolbar's source toggle swaps the whole body for the spec's text in an
-//! editor — not a read-only one: the source is where a dashboard is fixed.
-//! Edits are written back with the save button or ⌘S, and a save reloads; a
-//! save whose spec no longer validates keeps the last working dashboard up
-//! and says why above it. While the buffer holds unsaved edits the tab shows
-//! a dirty dot, and an external change to the file is a conflict banner
-//! rather than a silent overwrite; with a clean buffer it just reloads.
+//! editor. Edits are written back with the save button or ⌘S, and a save
+//! reloads; a save whose spec no longer validates keeps the last working
+//! dashboard up and says why above it.
 //!
 //! The `Dashboard` lives here with its rendering entry point; its methods are
-//! split by concern: `run` (reading and running the spec), `layout` (the grid
-//! and the maximized plot), `panel` (one plot's face), `table`, `picks`
-//! (filters), `source` (the editor and file watching), `review` (comments)
-//! and `activity` (agent presence).
+//! split by concern: `run`, `layout`, `panel`, `table`, `picks`, `source`,
+//! and `review` (comments).
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::spec::presence::{self, Presence};
 use gpui_kit::assets::IconName as AssetIcon;
 use gpui_kit::base::{
     InteractiveElementExt as _, ResizeHandleContext, ResizeHandleState, ScrollBounce,
 };
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{CompletionProvider, Editor, EditorState, Rope, RopeExt, TabSize};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -82,16 +64,11 @@ use crate::spec::comments::{self, Author, Comments};
 use crate::spec::complete::{self, CompletionKind};
 use crate::spec::filter::Pick;
 use crate::spec::model::{self, Spec};
-use crate::spec::plot::{x_label_count, GroupedBars, SeriesPlot};
-use crate::spec::prepare::{keep_series_order, prepare, PlotPoint, PreparedPlot};
+use crate::spec::prepare::{prepare, PreparedPlot};
 use crate::spec::watch::{Debounce, FileStamp, POLL_INTERVAL};
-use crate::ui::chart::{format_value, legend_row, map_notes, pie_parts};
-use crate::ui::grid::starts_with_ignore_case;
 use crate::ui::canvas::{CanvasEvent, GraphCanvas};
-use crate::ui::geo::GeoPlot;
-use crate::ui::grid::{fit_column_width, sorted_rows};
+use crate::ui::grid::{fit_column_width, sorted_rows, starts_with_ignore_case};
 
-mod activity;
 mod layout;
 mod panel;
 mod picks;
@@ -203,9 +180,6 @@ pub struct Dashboard {
     refilter_pending: bool,
     /// The graph changed while a run was in flight: reload when it lands.
     reload_pending: bool,
-    /// Where each pickable plot was last laid out, by plot name, for a click
-    /// to find its bar.
-    plot_bounds: HashMap<String, Rc<Cell<Option<Bounds<Pixels>>>>>,
     /// One canvas per `graph` panel, by plot name, with the data it shows so
     /// a re-run that returned the same graph keeps the layout.
     graph_canvases: HashMap<String, GraphPanel>,
@@ -232,32 +206,15 @@ pub struct Dashboard {
     /// its text box needs a window, and kept so a half-written comment
     /// survives the card closing.
     comment_cards: HashMap<String, Entity<CommentCard>>,
-    /// Agents at work on this dashboard and what their edits changed (see
-    /// `presence`).
-    presence: Presence,
-    /// Whether the timer that ends quiet sessions and counts how long the
-    /// changed plots have been in view is running.
-    presence_ticking: bool,
-    _presence_tick: Option<Task<()>>,
-    /// Where each plot with a change mark was last drawn, to tell whether
-    /// the person can see it.
-    card_bounds: HashMap<String, Rc<Cell<Option<Bounds<Pixels>>>>>,
-    /// When the plots were last painted, and whether the window had focus
-    /// then: a hidden tab or an unfocused window shows nobody anything.
-    painted: Rc<Cell<Option<Instant>>>,
-    window_active: Rc<Cell<bool>>,
-    /// The run in flight was started by an edit on disk, whose changed plots
-    /// are marked when it lands.
-    external_reload: bool,
-    /// Each plot's definition as last drawn — its block and its query's SQL —
-    /// to tell which plots an edit on disk changed.
-    plot_prints: HashMap<String, String>,
 }
 
 /// What a dashboard asks of the workspace around it.
 pub enum DashboardEvent {
-    /// Open this SQL in a new query tab, under this title.
-    OpenSql { sql: String },
+    /// Open this query in a new query tab.
+    OpenQuery {
+        language: khonsu_core::Language,
+        text: String,
+    },
 }
 
 impl EventEmitter<DashboardEvent> for Dashboard {}
@@ -294,7 +251,6 @@ impl Dashboard {
             outcomes: HashMap::new(),
             refilter_pending: false,
             reload_pending: false,
-            plot_bounds: HashMap::new(),
             graph_canvases: HashMap::new(),
             table_subscriptions: Vec::new(),
             sql_shown: HashSet::new(),
@@ -305,14 +261,6 @@ impl Dashboard {
             comments_error: None,
             comment_open: None,
             comment_cards: HashMap::new(),
-            presence: Presence::default(),
-            presence_ticking: false,
-            _presence_tick: None,
-            card_bounds: HashMap::new(),
-            painted: Rc::new(Cell::new(None)),
-            window_active: Rc::new(Cell::new(false)),
-            external_reload: false,
-            plot_prints: HashMap::new(),
         };
         this.load_comments();
         this.watch(cx);
@@ -474,7 +422,6 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.window_active.set(window.is_window_active());
         let body = if self.showing_source {
             // The source view stands on its own, spec error or not: the text
             // of a broken spec is exactly what one opens the source to fix.
@@ -561,11 +508,8 @@ impl Render for Dashboard {
                                             .border_color(cx.theme().border)
                                             .rounded(px(PANEL_RADIUS))
                                     })
-                                    .child(self.render_plot(ix, window, cx))
-                                    .children(self.render_plot_presence(ix, cx))
-                                    .children(self.record_card_bounds(ix)),
+                                    .child(self.render_plot(ix, window, cx)),
                             )
-                            .children(self.render_presence_tag(ix, cx))
                     });
                     let cells = cells.collect::<Vec<_>>();
                     let default = default + PAGE_GAP;
@@ -593,7 +537,6 @@ impl Render for Dashboard {
             let stack = px(stack);
             let wheel = self.wheel.clone();
             let viewport = self.wheel.viewport();
-            let painted = self.painted.clone();
             // The canvas sits outside the scrolling div, so its bounds are
             // the viewport's, not the scrolled content's.
             let frame = self.wheel.clone();
@@ -662,15 +605,14 @@ impl Render for Dashboard {
                                             })
                                             .children(panels),
                                     ),
-                                )
-                                .children(self.render_adding(cx)),
+                                ),
                         ),
                 ))
                 .vertical_scrollbar(&scroll)
                 .child(
                     canvas(
                         move |b, _, _| viewport.set(Some(b)),
-                        move |_, _, _, _| painted.set(Some(Instant::now())),
+                        |_, _, _, _| {},
                     )
                     .absolute()
                     .top_0()
@@ -695,13 +637,9 @@ impl Render for Dashboard {
             .children(self.render_conflict_warning(cx))
             .children(self.render_stale_warning(cx))
             .when(!self.showing_source, |this| {
-                this.children(self.render_removed(cx))
-            })
-            .when(!self.showing_source, |this| {
                 this.children(self.render_zone(cx)).children(self.render_picks(cx))
             })
             .child(body)
-            .children(self.render_presence_names(cx))
             .into_any_element()
     }
 }

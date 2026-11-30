@@ -128,7 +128,7 @@ pub fn current() -> UiSize {
 /// The size to start with: the stored choice when the settings file is
 /// reachable, the default otherwise. Never writes.
 pub fn load() {
-    if let Ok(Some(code)) = crate::prefs::get(SETTING) {
+    if let Some(code) = khonsu_core::settings::Settings::get_value(SETTING) {
         *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = UiSize::from_code(&code);
     }
 }
@@ -149,7 +149,7 @@ pub fn set(size: UiSize, cx: &mut App) {
         return;
     }
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = size;
-    if let Err(e) = crate::prefs::set(SETTING, size.code()) {
+    if let Err(e) = khonsu_core::settings::Settings::set_value(SETTING, size.code()) {
         tracing::warn!("Failed to persist the interface size: {e}");
     }
     apply(cx);

@@ -60,13 +60,6 @@ fn join_in(language: Language, a: &str, b: &str) -> String {
     format!("{a}{between}{b}")
 }
 
-/// `parts` as one line, joined as [`join`] joins two; `None` when empty.
-pub fn join_all<S: AsRef<str>>(parts: &[S]) -> Option<String> {
-    let mut parts = parts.iter().map(AsRef::as_ref);
-    let first = parts.next()?.to_string();
-    Some(parts.fold(first, |line, part| join(&line, part)))
-}
-
 pub fn current() -> Language {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
@@ -79,7 +72,7 @@ pub fn set_current(lang: Language) {
 /// settings file is reachable, otherwise the detected system locale. Never
 /// persists anything — that only happens on an explicit user switch.
 pub fn initial_language() -> Language {
-    if let Ok(Some(code)) = crate::prefs::get("language") {
+    if let Some(code) = khonsu_core::settings::Settings::get_value("language") {
         return Language::from_code(&code);
     }
     detect_system_language()
@@ -106,7 +99,7 @@ pub fn detect_system_language() -> Language {
 /// `cx.refresh_windows()` to repaint all views in the new language.
 pub fn set_language(lang: Language) {
     set_current(lang);
-    if let Err(e) = crate::prefs::set("language", lang.code()) {
+    if let Err(e) = khonsu_core::settings::Settings::set_value("language", lang.code()) {
         tracing::warn!("Failed to persist language setting: {e}");
     }
 }
@@ -158,7 +151,6 @@ static STRINGS: &[(&str, &str, &str)] = &[
     // ── Common ──────────────────────────────────────────────────────────
     ("common.cancel", "取消", "Cancel"),
     ("common.close", "关闭", "Close"),
-    ("app.tagline", "HawDB 图数据的夜行者工作台", "A night traveler's workbench for HawDB graphs"),
 
     // ── sidebar ─────────────────────────────────────────────────────────
     ("sidebar.tab.schema", "结构", "Schema"),
@@ -223,7 +215,6 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("menu.zoom_in", "放大界面", "Zoom In"),
     ("menu.zoom_out", "缩小界面", "Zoom Out"),
     ("menu.zoom_reset", "实际大小", "Actual Size"),
-    ("menu.base_map", "在线底图（OpenStreetMap）", "Online base map (OpenStreetMap)"),
     ("crash.title", "KhonsuGraph 上次意外退出", "KhonsuGraph quit unexpectedly last time"),
     ("crash.notice", "原因：{}。报告已保存在日志文件夹中，反馈问题时可以附上。", "Cause: {}. A report was saved in the logs folder; attach it when you report the problem."),
     ("crash.show_report", "显示报告", "Show report"),
@@ -478,6 +469,7 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("sources.choose_plugin", "选择数据源类型", "Choose a source type"),
     ("sources.name", "名称", "Name"),
     ("sources.browse", "浏览…", "Browse…"),
+    ("sources.browse_folder", "选择文件夹…", "Choose folder…"),
     ("sources.required", "请填写 {}", "{} is required"),
     ("sources.not_a_number", "{} 需要是数字", "{} must be a number"),
     ("sources.secret_stored", "已保存在钥匙串中，留空则不修改", "Stored in the keychain; leave empty to keep it"),
@@ -490,6 +482,7 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("sources.samples", "示例", "Samples"),
     ("sources.import", "导入", "Import"),
     ("sources.sync", "同步", "Sync"),
+    ("sources.full_sync", "全量同步", "Full sync"),
     ("sources.syncing", "正在同步…", "Syncing…"),
     ("sources.stop", "停止", "Stop"),
     ("sources.progress_counts", "已读取 {} 个节点，{} 条关系", "Read {} nodes, {} relationships"),
@@ -541,32 +534,7 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("permissions.read_files", "读取你选择的文件", "Read files you choose"),
     ("permissions.commands", "运行命令：{}", "Run commands: {}"),
     ("permissions.none", "不需要额外权限", "No extra permissions"),
-    // ── carried over from DuckLocal: dashboards, charts, maps, comments ──
-    ("chart.empty.detected_columns", "检测到的列：{}", "Detected columns: {}"),
-    ("chart.empty.detected_more", "{} … 等 {} 列", "{} … and {} more columns"),
-    ("chart.empty.hint", "提示：在查询里返回数值，例如 count(n) 或数值属性。", "Tip: return a number from the query, such as count(n) or a numeric property."),
-    ("chart.empty.no_numeric", "当前结果没有数值列，无法绘制图表。", "This result has no numeric columns to chart."),
-    ("chart.empty.no_rows", "没有可绘制的数据行。", "No data rows to plot."),
-    ("chart.map.colored_by", "按 {} 着色", "Colored by {}"),
-    ("chart.map.no_label", "（结果中没有名称列）", "(no name column in the result)"),
-    ("chart.map.notice.capped", "仅绘制前 {} / {} 个点", "Plotting the first {} of {} points"),
-    ("chart.map.notice.dropped", "{} 行缺少有效经纬度，未绘制", "{} rows without valid coordinates not plotted"),
-    ("chart.map.notice.outside", "{} 个远离其他点的点在视图之外", "{} points far from the rest lie outside the view"),
-    ("chart.map.notice.unsized", "{} 个点没有可用的大小值，按最小绘制", "{} points have no usable size value; drawn smallest"),
-    ("chart.map.other", "其他", "Other"),
-    ("chart.map.row", "第 {} 行", "Row {}"),
-    ("chart.map.sized_by", "按 {} 定大小", "Sized by {}"),
-    ("chart.map.title", "地图（{} / {}）", "Map of {} / {}"),
-    ("chart.notice.bars_capped", "仅显示前 {} / {} 行", "Showing the first {} of {} rows"),
-    ("chart.notice.downsampled", "已降采样：{} 点 → {} 点（每点为 {} 个采样的均值）", "Downsampled: {} points → {} points (each point is the average of {} samples)"),
-    ("chart.notice.series_capped", "仅显示前 {} / {} 个数值列", "Showing the first {} of {} numeric columns"),
-    ("chart.pie.no_positive", "饼图需要正数值，当前第一个数值列没有正数。", "A pie needs positive values; the first numeric column has none."),
-    ("chart.pie.notice.skipped", "{} 行为零、负数或空值，未计入", "{} rows with zero, negative or missing values left out"),
-    ("chart.pie.title", "{} 占比（按 {}）", "Share of {} by {}"),
-    ("chart.pie.total", "合计 {}", "{} total"),
-    ("chart.title.by", "{}（按 {}）", "{} by {}"),
-    ("chart.title.point_count", "绘制 {} 点", "{} points plotted"),
-    ("chart.title.series_more", "{} … 共 {} 列", "{} … {} columns total"),
+    // ── dashboards & review comments ───────────────────────────────────
     ("dashboard.card.first_row", "显示的是 {} 行中的第一行", "Showing the first of {} rows"),
     ("dashboard.card.no_rows", "查询没有返回行", "The query returned no rows"),
     ("dashboard.comments.agent", "Agent", "Agent"),
@@ -584,28 +552,20 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("dashboard.conflict", "文件在磁盘上已被修改", "The file changed on disk"),
     ("dashboard.conflict.hint", "你的修改尚未保存；保存会覆盖磁盘上的改动。", "You have unsaved edits; saving overwrites the changes on disk."),
     ("dashboard.empty", "这个 spec 没有声明任何 plot 块。", "This spec declares no plot blocks."),
+    ("dashboard.empty_rows", "没有可显示的数据行。", "No data rows to display."),
     ("dashboard.filter.clear", "清除此筛选", "Clear this filter"),
     ("dashboard.filter.clear_all", "全部清除", "Clear all"),
-    ("dashboard.filter.hint", "点击可筛选其他图表", "Click to filter the other plots"),
+    ("dashboard.filter.hint", "点击可筛选其他面板", "Click to filter the other panels"),
     ("dashboard.filter.label", "筛选", "Filtered by"),
-    ("dashboard.invalid_plot", "这个 plot 没有声明 y 列，无法绘制。", "This plot declares no y column to draw."),
-    ("dashboard.map_no_coordinates", "地图需要经纬度列：请用 lat 和 lng 指定。查询返回的列：{}", "A map needs coordinate columns: name them with lat and lng. The query returns: {}"),
+    ("dashboard.legacy_plot", "图表类型 {} 已移除，以下以表格显示。", "Plot type {} is no longer supported; showing as table."),
     ("dashboard.missing_column_named", "查询结果中没有列 {}。可用的列：{}", "The query result has no column {}. Available columns: {}"),
-    ("timeline.after", "距上一步 {}", "{} after the step before"),
-    ("timeline.offset", "+{}", "+{}"),
-    ("timeline.skipped", "{} 行的时间无法识别，未画出", "{} rows have no time that can be read and are left out"),
-    ("timeline.title", "{} 个事件，按 {}", "{} events by {}"),
-    ("timeline.title_lanes", "{} 个事件，按 {}，泳道为 {}", "{} events by {}, in lanes by {}"),
     ("dashboard.timezone", "时间按 {} 显示", "Times shown in {}"),
     ("dashboard.not_updated", "Dashboard 未更新", "Dashboard not updated"),
-    ("dashboard.notice.scatter_thinned", "显示 {} 个点（共 {} 个，沿 x 轴均匀抽样）。", "Showing {} of {} points, thinned evenly along x."),
-    ("dashboard.notice.zero_filled", "{} 个（系列 × x）组合没有数据，按 0 补齐", "{} (series, x) cells had no data and were filled with 0"),
     ("dashboard.picker.not_a_spec", "{} 不是 .dash 文件", "{} is not a .dash file"),
     ("dashboard.picker.prompt", "选择 .dash 文件", "Choose a .dash file"),
-    ("dashboard.plot_failed", "这个图没有画出来", "This plot could not be drawn"),
+    ("dashboard.plot_failed", "这个面板没有加载出来", "This panel could not be rendered"),
     ("dashboard.query_missing", "plot 引用的查询 {} 不存在", "The query {} a plot references does not exist"),
     ("dashboard.reload.tooltip", "重新读取 spec 文件，并重跑它的所有查询", "Re-read the spec file and re-run its queries"),
-    ("dashboard.restore.gone", "无法恢复上次打开的仪表盘 {}（{}）：文件已不存在", "Could not restore dashboard {} ({}) from last session: the file is gone"),
     ("dashboard.save.tooltip", "把修改写回 .dash 文件并重跑", "Write changes back to the .dash file and re-run"),
     ("dashboard.save_failed", "保存 {} 失败：{}", "Could not save {}: {}"),
     ("dashboard.source.back", "返回视图", "Back to dashboard"),
@@ -613,24 +573,14 @@ static STRINGS: &[(&str, &str, &str)] = &[
     ("dashboard.source.unreadable", "无法读取 {}：{}", "Could not read {}: {}"),
     ("dashboard.spec_failed", "仪表盘 spec 无法加载", "The dashboard spec could not be loaded"),
     ("dashboard.sql.copy", "复制查询", "Copy the query"),
-    ("dashboard.sql.hide_tooltip", "回到图表", "Back to the plot"),
+    ("dashboard.sql.hide_tooltip", "回到视图", "Back to the panel"),
     ("dashboard.maximize.tooltip", "放大面板", "Enlarge panel"),
     ("dashboard.restore_plot.tooltip", "放回看板（Esc）", "Back to the dashboard (Esc)"),
     ("dashboard.sql.open", "在查询页打开", "Open in a query tab"),
-    ("dashboard.sql.show_tooltip", "查看这张图的查询", "Show this plot's query"),
-    ("presence.adding", "{} 正在加 “{}”…", "{} is adding “{}”…"),
-    ("presence.dismiss", "知道了", "Dismiss"),
-    ("presence.done", "已完成", "Done"),
-    ("presence.editing", "{} 正在修改", "{} is editing"),
-    ("presence.has_errors", "有错误", "Has errors"),
-    ("presence.list_separator", "、", ", "),
-    ("presence.log.checked", "检查了一遍", "Ran a check"),
-    ("presence.log.read", "看了 {}", "Read {}"),
-    ("presence.log.replied", "回复了 {} 上的评论", "Replied on {}"),
-    ("presence.removed", "{} 删除了 {}", "{} removed {}"),
-    ("presence.session", "{} · 这次工作", "{} · this session"),
-    ("presence.waiting", "{} 条评论在等你回复", "{} thread(s) waiting on you"),
-    ("presence.working", "工作中", "Working"),
+    ("dashboard.sql.show_tooltip", "查看这个面板的查询", "Show this panel's query"),
+    ("dashboard.table.copy_cell", "复制单元格", "Copy cell"),
+    ("dashboard.table.copy_row", "复制整行", "Copy row"),
+    ("dashboard.table.copy_column", "复制整列", "Copy column"),
     ("results.running", "正在运行查询…", "Running query…"),
     ("workspace.open_dashboard", "打开 Dashboard", "Open dashboard"),
 

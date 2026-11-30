@@ -108,6 +108,9 @@ impl GraphCanvas {
             return;
         }
         self.compact = compact;
+        if !compact && self.explorer.analyses.is_empty() {
+            self.discover_analyses(window, cx);
+        }
         self.fit_once_laid_out(window);
         cx.notify();
     }

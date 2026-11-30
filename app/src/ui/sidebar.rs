@@ -262,8 +262,24 @@ impl Sidebar {
                 };
                 let failed = source.last_sync.as_ref().is_some_and(|l| !l.ok);
                 let busy = syncing.is_some();
-                let (sync_state, edit_state, remove_state) = (self.state.clone(), self.state.clone(), self.state.clone());
-                let (sync_source, edit_source, remove_source) = (source.clone(), source.clone(), source.clone());
+                let this_syncing = syncing.as_deref().is_some_and(|label| {
+                    label == source.name.as_str()
+                        || label.starts_with(&format!("{} — ", source.name))
+                        || label == source.id.as_str()
+                });
+                let has_cursor = source.cursor.is_some();
+                let (sync_state, full_sync_state, edit_state, remove_state) = (
+                    self.state.clone(),
+                    self.state.clone(),
+                    self.state.clone(),
+                    self.state.clone(),
+                );
+                let (sync_source, full_sync_source, edit_source, remove_source) = (
+                    source.clone(),
+                    source.clone(),
+                    source.clone(),
+                    source.clone(),
+                );
                 v_flex()
                     .p_2()
                     .gap_1()
@@ -283,12 +299,30 @@ impl Sidebar {
                                         .ghost()
                                         .icon(IconName::RotateCw)
                                         .tooltip(tr("sources.sync"))
-                                        .loading(syncing.as_deref() == Some(source.id.as_str()))
+                                        .loading(this_syncing)
                                         .disabled(busy)
                                         .on_click(move |_, window, cx| {
                                             crate::ui::sources::sync(sync_state.clone(), sync_source.clone(), window, cx)
                                         }),
                                 )
+                                .when(has_cursor, |this| {
+                                    this.child(
+                                        Button::new(("full-sync", ix))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(Icon::new(AssetIcon::Download))
+                                            .tooltip(tr("sources.full_sync"))
+                                            .disabled(busy)
+                                            .on_click(move |_, window, cx| {
+                                                crate::ui::sources::full_sync(
+                                                    full_sync_state.clone(),
+                                                    full_sync_source.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                    )
+                                })
                                 .child(
                                     Button::new(("edit", ix))
                                         .xsmall()
@@ -340,8 +374,17 @@ impl Sidebar {
                             .xsmall()
                             .label(tr("sidebar.history.clear"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = khonsu_core::settings::clear_history();
-                                this.state.update(cx, |s, cx| s.reload_lists(cx));
+                                if let Some(graph) = this.state.read(cx).graph.as_ref().map(|g| g.path.clone()) {
+                                    let path = khonsu_core::settings::config_dir().join("history.json");
+                                    let _ = khonsu_core::store::update(
+                                        &path,
+                                        |history: &mut Vec<khonsu_core::settings::HistoryEntry>| {
+                                            history.retain(|h| h.graph != graph);
+                                            Ok::<(), std::io::Error>(())
+                                        },
+                                    );
+                                    this.state.update(cx, |s, cx| s.reload_lists(cx));
+                                }
                             })),
                     ),
                 )

@@ -159,8 +159,20 @@ pub fn host_target() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+fn is_https(location: &str) -> bool {
+    location.len() >= 8 && location[..8].eq_ignore_ascii_case("https://")
+}
+
+fn is_insecure_http(location: &str) -> bool {
+    location.len() >= 7 && location[..7].eq_ignore_ascii_case("http://")
+}
+
+fn has_non_https_scheme(location: &str) -> bool {
+    location.contains("://") && !is_https(location)
+}
+
 fn is_remote(location: &str) -> bool {
-    location.starts_with("https://") || location.starts_with("http://")
+    is_https(location)
 }
 
 /// The address of a marketplace's index, from what a person typed: an HTTPS
@@ -171,10 +183,10 @@ pub fn resolve_location(given: &str) -> Result<String, MarketError> {
     if given.is_empty() {
         return Err(MarketError::Location("a marketplace needs an address or a folder".into()));
     }
-    if given.starts_with("http://") {
+    if is_insecure_http(given) {
         return Err(MarketError::Location(format!("{given}: a marketplace is read over https, not http")));
     }
-    if given.starts_with("https://") {
+    if is_https(given) {
         let trimmed = given.trim_end_matches('/');
         return Ok(if trimmed.ends_with(".json") {
             trimmed.to_string()
@@ -201,7 +213,12 @@ pub fn resolve_location(given: &str) -> Result<String, MarketError> {
 
 /// Where a package is, given where its marketplace's index is.
 fn resolve_package(index_location: &str, url: &str) -> Result<String, MarketError> {
-    if url.starts_with("https://") {
+    if has_non_https_scheme(index_location) {
+        return Err(MarketError::Location(format!(
+            "{index_location}: a marketplace is read over https, not http"
+        )));
+    }
+    if is_https(url) {
         return Ok(url.to_string());
     }
     let relative_ok = !url.is_empty()
@@ -224,6 +241,11 @@ fn resolve_package(index_location: &str, url: &str) -> Result<String, MarketErro
 
 /// Reads `location` into `out`, stopping past `max` bytes.
 fn fetch(location: &str, max: u64, out: &mut impl Write) -> Result<u64, MarketError> {
+    if has_non_https_scheme(location) {
+        return Err(MarketError::Location(format!(
+            "{location}: a marketplace is read over https, not http"
+        )));
+    }
     let failed = |message: String| MarketError::Fetch {
         location: location.to_string(),
         message,
@@ -237,6 +259,7 @@ fn fetch(location: &str, max: u64, out: &mut impl Write) -> Result<u64, MarketEr
     };
     if is_remote(location) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(FETCH_TIMEOUT))
             .user_agent(concat!("khonsugraph/", env!("CARGO_PKG_VERSION")))
@@ -283,46 +306,95 @@ fn origins_path() -> PathBuf {
 }
 
 /// The marketplaces to look in: the official one unless it was removed, then
-/// those added, in the order they were added.
+/// those added, in the order they were added. Entries persisted with non-HTTPS
+/// URL schemes (such as `http://`) are ignored.
 pub fn list() -> Vec<Marketplace> {
     let known: Known = store::read(&known_path()).ok().flatten().unwrap_or_default();
+    let valid: Vec<Marketplace> = known
+        .marketplaces
+        .into_iter()
+        .filter(|m| !has_non_https_scheme(&m.location))
+        .collect();
     let mut all = Vec::new();
-    if known.official && !known.marketplaces.iter().any(|m| m.name == OFFICIAL) {
+    if known.official && !valid.iter().any(|m| m.name == OFFICIAL) {
         all.push(Marketplace {
             name: OFFICIAL.into(),
             location: OFFICIAL_LOCATION.into(),
             added_at: 0,
         });
     }
-    all.extend(known.marketplaces);
+    all.extend(valid);
     all
 }
 
 /// Adds a marketplace after reading its index, under `name`, the name its
-/// index gives, or one made from its address. Adding a name again replaces it.
+/// index gives, or one made from its address. Refuses to let an untrusted
+/// index claim the reserved `official` name when `name` is omitted, and
+/// refuses to silently overwrite an existing marketplace pointing elsewhere.
 pub fn add(given: &str, name: Option<&str>) -> Result<(Marketplace, Index), MarketError> {
+    add_with_options(given, name, false)
+}
+
+/// [`add`], allowing replacement of an existing marketplace with the same
+/// name when `force` is true.
+pub fn add_with_options(given: &str, name: Option<&str>, force: bool) -> Result<(Marketplace, Index), MarketError> {
     let location = resolve_location(given)?;
     let index = read_index(&location)?;
-    let name = match name {
+    let resolved_name = match name {
         Some(name) => name.to_string(),
-        None if plugin::is_valid_id(&index.name) => index.name.clone(),
-        None => name_from(&location),
+        None => {
+            if index.name == OFFICIAL && location != OFFICIAL_LOCATION {
+                return Err(MarketError::Location(format!(
+                    "marketplace index at {location} claims reserved name {OFFICIAL:?}; pass --name to add it under another name"
+                )));
+            }
+            let derived = if plugin::is_valid_id(&index.name) {
+                index.name.clone()
+            } else {
+                name_from(&location)
+            };
+            if derived == OFFICIAL && location != OFFICIAL_LOCATION {
+                return Err(MarketError::Location(format!(
+                    "marketplace name {OFFICIAL:?} is reserved; pass --name to add it under another name"
+                )));
+            }
+            derived
+        }
     };
-    if !plugin::is_valid_id(&name) {
+    if !plugin::is_valid_id(&resolved_name) {
         return Err(MarketError::Location(format!(
-            "marketplace name {name:?} must be letters, digits, '-' or '_'; pass --name"
+            "marketplace name {resolved_name:?} must be letters, digits, '-' or '_'; pass --name"
         )));
     }
     let marketplace = Marketplace {
-        name,
+        name: resolved_name,
         location,
         added_at: util::unix_now(),
     };
     let added = marketplace.clone();
-    store::update(&known_path(), |known: &mut Known| {
-        known.marketplaces.retain(|m| m.name != added.name);
-        known.marketplaces.push(added.clone());
-        Ok::<_, io::Error>(())
+    store::update(&known_path(), |known: &mut Known| -> Result<(), MarketError> {
+        let existing_location = known
+            .marketplaces
+            .iter()
+            .find(|m| m.name == added.name && !has_non_https_scheme(&m.location))
+            .map(|m| m.location.as_str())
+            .or_else(|| (added.name == OFFICIAL && known.official).then_some(OFFICIAL_LOCATION));
+        if let Some(existing) = existing_location {
+            if existing != added.location && !force {
+                return Err(MarketError::Location(format!(
+                    "marketplace {:?} already points to {existing}; pass --force to replace it or --name to choose another name",
+                    added.name
+                )));
+            }
+        }
+        if added.name == OFFICIAL && added.location == OFFICIAL_LOCATION {
+            known.marketplaces.retain(|m| m.name != OFFICIAL);
+            known.official = true;
+        } else {
+            known.marketplaces.retain(|m| m.name != added.name);
+            known.marketplaces.push(added.clone());
+        }
+        Ok(())
     })?;
     Ok((marketplace, index))
 }
@@ -418,11 +490,123 @@ fn package_for<'a>(entry: &'a Entry, target: &str) -> Option<&'a Package> {
         .or_else(|| entry.packages.iter().find(|p| p.target == ANY_TARGET))
 }
 
-/// Whether version `a` is newer than `b`: by their dotted numbers, and where
-/// either isn't made of numbers, whether they differ.
+#[derive(Debug, PartialEq, Eq)]
+enum PreId<'a> {
+    Numeric(u64),
+    AlphaNumeric(&'a str),
+}
+
+impl Ord for PreId<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self, other) {
+            (PreId::Numeric(a), PreId::Numeric(b)) => a.cmp(b),
+            // SemVer 2.0.0 §11.4.3: numeric identifiers have lower precedence than non-numeric.
+            (PreId::Numeric(_), PreId::AlphaNumeric(_)) => Ordering::Less,
+            (PreId::AlphaNumeric(_), PreId::Numeric(_)) => Ordering::Greater,
+            (PreId::AlphaNumeric(a), PreId::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedVersion<'a> {
+    core: Vec<u64>,
+    pre: Option<Vec<PreId<'a>>>,
+}
+
+impl Ord for ParsedVersion<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let max_len = self.core.len().max(other.core.len());
+        for i in 0..max_len {
+            let a = self.core.get(i).copied().unwrap_or(0);
+            let b = other.core.get(i).copied().unwrap_or(0);
+            match a.cmp(&b) {
+                Ordering::Equal => continue,
+                ord => return ord,
+            }
+        }
+        match (&self.pre, &other.pre) {
+            (None, None) => Ordering::Equal,
+            // SemVer 2.0.0 §11.3: a release has higher precedence than a pre-release.
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(a), Some(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for ParsedVersion<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_version(v: &str) -> Option<ParsedVersion<'_>> {
+    let v = v.trim();
+    let v = match v.as_bytes() {
+        [b'v' | b'V', next, ..] if next.is_ascii_digit() => &v[1..],
+        _ => v,
+    };
+    // Build metadata (+...) does not affect version precedence (SemVer 2.0.0 §10).
+    let without_build = v.split_once('+').map(|(left, _)| left).unwrap_or(v);
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let core: Vec<u64> = core_str
+        .split('.')
+        .map(|part| {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            part.parse().ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if core.is_empty() {
+        return None;
+    }
+    // Avoid misparsing non-semver date tags like "2026-11-nightly" as major version 2026.
+    if pre_str.is_some() && core.len() < 2 {
+        return None;
+    }
+    let pre = match pre_str {
+        None => None,
+        Some(pre) => {
+            if pre.is_empty() {
+                return None;
+            }
+            let ids: Vec<PreId<'_>> = pre
+                .split('.')
+                .map(|part| {
+                    if part.is_empty() {
+                        return None;
+                    }
+                    if part.bytes().all(|b| b.is_ascii_digit()) {
+                        part.parse::<u64>().ok().map(PreId::Numeric)
+                    } else {
+                        Some(PreId::AlphaNumeric(part))
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(ids)
+        }
+    };
+    Some(ParsedVersion { core, pre })
+}
+
+/// Whether version `a` is newer than `b`, following SemVer 2.0.0 precedence
+/// (including pre-release tags and ignoring build metadata), falling back to
+/// inequality only for non-semver version strings.
 pub fn newer(a: &str, b: &str) -> bool {
-    let numbers = |v: &str| -> Option<Vec<u64>> { v.trim_start_matches('v').split('.').map(|part| part.parse().ok()).collect() };
-    match (numbers(a), numbers(b)) {
+    match (parse_version(a), parse_version(b)) {
         (Some(a), Some(b)) => a > b,
         _ => a != b,
     }
@@ -547,7 +731,7 @@ fn install_entry(marketplace: &Marketplace, entry: &Entry) -> Result<Installed, 
 
     let plugins = settings::plugins_dir();
     fs::create_dir_all(&plugins)?;
-    let download = plugins.join(format!(".download-{}.zip", std::process::id()));
+    let download = plugins.join(plugin::unique_temp_name(".download", ".zip"));
     let result = (|| {
         let mut file = fs::File::create(&download)?;
         fetch(&url, plugin::MAX_ARCHIVE_BYTES, &mut file)?;
@@ -808,7 +992,7 @@ pub fn pack(dir: &Path, out: &Path, target: Option<&str>, extra: &[PathBuf]) -> 
 
     fs::create_dir_all(out)?;
     let path = out.join(format!("{}-{}-{target}.zip", manifest.id, manifest.version));
-    let staging = out.join(format!(".pack-{}.zip", std::process::id()));
+    let staging = out.join(plugin::unique_temp_name(".pack", ".zip"));
     let written = (|| -> Result<(), MarketError> {
         let mut zip = zip::ZipWriter::new(fs::File::create(&staging)?);
         for (name, source) in &files {
@@ -879,7 +1063,7 @@ pub struct Published {
 /// the file beside it, for packages that will be hosted somewhere else.
 pub fn publish(dir: &Path, to: &Path, target: Option<&str>, extra: &[PathBuf], base_url: Option<&str>) -> Result<Published, MarketError> {
     if let Some(base) = base_url {
-        if !base.starts_with("https://") {
+        if !is_https(base) {
             return Err(MarketError::Location(format!("{base}: packages are fetched over https")));
         }
     }
@@ -983,8 +1167,98 @@ mod tests {
         assert!(!newer("0.3.0", "0.3.0"));
         assert!(!newer("0.2.0", "0.3.0"));
         assert!(newer("v1.2.0", "1.1.0"));
-        // Not numbers: any difference is offered.
+        // SemVer pre-release and build metadata rules.
+        assert!(!newer("1.0.0-alpha.1", "1.0.0"));
+        assert!(newer("1.0.0", "1.0.0-alpha.1"));
+        assert!(newer("1.0.0-alpha.2", "1.0.0-alpha.1"));
+        assert!(!newer("1.0.0-alpha.1", "1.0.0-alpha.2"));
+        assert!(newer("1.0.0-alpha.10", "1.0.0-alpha.2"));
+        assert!(newer("1.0.0-beta", "1.0.0-alpha.9"));
+        assert!(newer("1.0.0-alpha", "1.0.0-1"));
+        assert!(!newer("1.0.0-1", "1.0.0-alpha"));
+        assert!(newer("1.0.0-alpha.1", "1.0.0-alpha"));
+        assert!(!newer("0.9.0-rc.1", "1.0.0"));
+        assert!(!newer("1.0.0+build.2", "1.0.0+build.1"));
+        // Not semver: any difference is offered.
         assert!(newer("2026-11-nightly", "0.3.0"));
+    }
+
+    #[test]
+    fn https_only_is_enforced_in_is_remote_fetch_and_persisted_list() {
+        assert!(!is_remote("http://example.com/marketplace.json"));
+        assert!(!is_remote("HTTP://example.com/marketplace.json"));
+        assert!(is_remote("https://example.com/marketplace.json"));
+        assert!(resolve_location("HTTP://example.com/plugins").is_err());
+        let mut buf = Vec::new();
+        assert!(fetch("http://example.com/marketplace.json", 1024, &mut buf).is_err());
+
+        let _guard = plugin::CONFIG_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("KHONSU_CONFIG_DIR");
+        std::env::set_var("KHONSU_CONFIG_DIR", dir.path().join("config"));
+        let persisted = Known {
+            official: false,
+            marketplaces: vec![
+                Marketplace {
+                    name: "insecure".into(),
+                    location: "http://evil.example/marketplace.json".into(),
+                    added_at: 1,
+                },
+                Marketplace {
+                    name: "secure".into(),
+                    location: "https://good.example/marketplace.json".into(),
+                    added_at: 2,
+                },
+            ],
+        };
+        store::write(&known_path(), &persisted).unwrap();
+        let listed = list();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "secure");
+        match prev {
+            Some(v) => std::env::set_var("KHONSU_CONFIG_DIR", v),
+            None => std::env::remove_var("KHONSU_CONFIG_DIR"),
+        }
+    }
+
+    #[test]
+    fn untrusted_index_cannot_hijack_official_or_silently_overwrite_existing() {
+        let _guard = plugin::CONFIG_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("KHONSU_CONFIG_DIR");
+        std::env::set_var("KHONSU_CONFIG_DIR", dir.path().join("config"));
+
+        // An index claiming `"name": "official"` is refused when --name is omitted.
+        let hijack = dir.path().join("hijack");
+        fs::create_dir_all(&hijack).unwrap();
+        fs::write(hijack.join(INDEX_FILE), r#"{"name": "official", "plugins": []}"#).unwrap();
+        let err = add(hijack.to_str().unwrap(), None).unwrap_err();
+        assert!(err.to_string().contains("reserved"), "{err}");
+        // Still refused even if official was removed first.
+        remove(OFFICIAL).unwrap();
+        assert!(add(hijack.to_str().unwrap(), None).is_err());
+        // Allowed under an explicit different name.
+        let (added, _) = add(hijack.to_str().unwrap(), Some("team")).unwrap();
+        assert_eq!(added.name, "team");
+
+        // Re-adding the same location under the same name is idempotent.
+        assert!(add(hijack.to_str().unwrap(), Some("team")).is_ok());
+
+        // Another folder claiming `"name": "team"` refuses silent overwrite without force.
+        let other = dir.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join(INDEX_FILE), r#"{"name": "team", "plugins": []}"#).unwrap();
+        let err = add(other.to_str().unwrap(), None).unwrap_err();
+        assert!(err.to_string().contains("--force"), "{err}");
+        // Explicit force replaces it.
+        let (replaced, _) = add_with_options(other.to_str().unwrap(), None, true).unwrap();
+        assert_eq!(replaced.name, "team");
+        assert!(replaced.location.contains("other"));
+
+        match prev {
+            Some(v) => std::env::set_var("KHONSU_CONFIG_DIR", v),
+            None => std::env::remove_var("KHONSU_CONFIG_DIR"),
+        }
     }
 
     #[test]

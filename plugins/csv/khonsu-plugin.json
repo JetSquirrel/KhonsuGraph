@@ -1,7 +1,7 @@
 {
   "id": "csv",
   "name": "CSV",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "protocol": 1,
   "entry": ["khonsu-plugin-csv"],
   "description": "Node and edge tables from local CSV files",

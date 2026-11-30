@@ -40,9 +40,10 @@ program you run.
 
 Approving a plugin lets it run as you, with your secrets, so an agent working
 for you doesn't do it. Run by an agent, `khonsu plugin approve` approves
-nothing, and `install --yes` or `update --yes` install or update without
-approving; each exits 4 with kind `needs_confirmation`, and `detail.done`
-holds what was done. The agent is told to ask you, and you approve in the
+nothing, `install --yes` installs without approving, and `update --yes` checks
+what would change and refuses without replacing already-installed plugins; each
+exits 4 with kind `needs_confirmation`, and `detail.done` holds what was done
+or planned. The agent is told to ask you, and you approve in the
 window (**Add source**, the plugin, **Approve**, with its permissions beside the
 button) or by running `khonsu plugin approve` yourself.
 
@@ -83,10 +84,11 @@ running as you, so it can read anything else you can.
 A source's secret fields are stored in the system keychain, and sent to its plugin on
 standard input, not in the environment or on the command line.
 
-Their values are masked wherever KhonsuGraph keeps or shows what the plugin said:
-progress, logs, gaps, test results and errors. This only recognizes values it was given
-as secrets. It can't catch a credential the plugin got elsewhere, an encoded copy, or
-what the plugin sends to the network or writes itself.
+Their values (including non-string JSON secret values) are masked wherever
+KhonsuGraph keeps or shows what the plugin said: progress, logs, gaps, preview
+samples, test results, timeouts and errors. This only recognizes values it was
+given as secrets. It can't catch a credential the plugin got elsewhere, an
+encoded copy, or what the plugin sends to the network or writes itself.
 
 The plugin inherits your environment, so credentials you keep in environment variables
 reach it.

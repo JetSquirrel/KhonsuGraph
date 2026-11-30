@@ -12,30 +12,22 @@
 
 use super::model;
 
-/// Every attribute a plot block may hold, in the order completion offers
-/// them: the common ones first, a map's, a card's, a text panel's and a
-/// graph's own after.
-pub(crate) const PLOT_ATTRS: [&str; 22] = [
+/// Every attribute a workbench plot block may hold, in the order completion
+/// offers them: common attributes first, then card, text, and graph attributes.
+pub(crate) const PLOT_ATTRS: [&str; 15] = [
     "type",
     "query",
-    "x",
-    "y",
-    "series",
     "title",
     "width",
-    "lat",
-    "lng",
-    "color",
-    "size",
-    "size_scale",
-    "tooltip",
     "value",
     "note",
     "tone",
     "text",
     "caption",
     "group",
+    "color",
     "colors",
+    "size",
     "labels",
     "highlight",
 ];
@@ -119,8 +111,9 @@ pub(crate) fn complete(source: &str, line: usize, col: usize) -> Vec<Completion>
     // The attributes whose value is one of a fixed set of strings.
     let choices = [
         ("type", model::PLOT_TYPES, "plot type"),
-        ("size_scale", model::SIZE_SCALES, "size scale"),
         ("tone", model::TONES, "card tone"),
+        ("labels", model::LABELS, "node labels"),
+        ("highlight", model::HIGHLIGHTS, "node highlight"),
     ];
     if let Some((quoted, values, detail)) = choices.iter().find_map(|(attr, values, detail)| {
         after_attr_equals(&before, attr).map(|quoted| (quoted, *values, *detail))
@@ -147,7 +140,9 @@ pub(crate) fn complete(source: &str, line: usize, col: usize) -> Vec<Completion>
             .into_iter()
             .map(|name| attribute(name, "plot"))
             .collect(),
-        Some(kind) if kind == "query" => vec![attribute("sql", "query")],
+        Some(kind) if kind == "query" => {
+            vec![attribute("cypher", "query"), attribute("sql", "query")]
+        }
         Some(kind) if kind == "filter" => {
             vec![attribute("plot", "filter"), attribute("column", "filter"), attribute("match", "filter"), attribute("multiple", "filter")]
         }
@@ -409,32 +404,34 @@ mod tests {
         assert_eq!(candidates[0].insert_text, "type = ");
 
         let candidates = complete("query \"q\" {\n  s\n}", 2, 3);
-        assert_eq!(labels(&candidates), ["sql"]);
+        assert_eq!(labels(&candidates), ["cypher", "sql"]);
 
         let candidates = complete("dashboard \"ops\" {\n  \n}", 2, 3);
         assert_eq!(labels(&candidates), ["timezone"]);
     }
 
     #[test]
-    fn size_scales_after_size_scale_equals() {
-        let candidates = complete("plot \"p\" {\n  size_scale = \n}", 2, 16);
-        assert_eq!(labels(&candidates), model::SIZE_SCALES);
-        // Outside a quote the value comes quoted: it is a string.
-        assert_eq!(candidates[1].insert_text, "\"log\"");
-        assert_eq!(candidates[0].detail.as_deref(), Some("size scale"));
+    fn graph_style_enums_complete_after_equals() {
+        let candidates = complete("plot \"p\" {\n  labels = \n}", 2, 12);
+        assert_eq!(labels(&candidates), model::LABELS);
+        assert_eq!(candidates[0].insert_text, "\"auto\"");
+
+        let candidates = complete("plot \"p\" {\n  highlight = \"n\n}", 2, 16);
+        assert_eq!(labels(&candidates), model::HIGHLIGHTS);
+        assert_eq!(candidates[0].insert_text, "neighbors");
     }
 
     #[test]
     fn plot_types_after_type_equals() {
         // Inside an opened quote the insert text is the bare word.
-        let candidates = complete("plot \"p\" {\n  type = \"li\n}", 2, 12);
+        let candidates = complete("plot \"p\" {\n  type = \"gr\n}", 2, 12);
         assert_eq!(labels(&candidates), model::PLOT_TYPES);
         assert!(candidates.iter().all(|c| c.kind == CompletionKind::Value));
-        assert_eq!(candidates[0].insert_text, "line");
+        assert_eq!(candidates[0].insert_text, "graph");
 
         // Without a quote the insert text brings its own.
         let candidates = complete("plot \"p\" {\n  type = \n}", 2, 11);
-        assert_eq!(candidates[0].insert_text, "\"line\"");
+        assert_eq!(candidates[0].insert_text, "\"graph\"");
     }
 
     #[test]
@@ -481,7 +478,7 @@ mod tests {
         assert_eq!(complete(SPEC, 3, 5), Vec::new());
         // The attribute context returns on the line after the delimiter.
         let candidates = complete("query \"q\" {\n  sql = <<SQL\nx\nSQL\n  \n}", 5, 3);
-        assert_eq!(labels(&candidates), ["sql"]);
+        assert_eq!(labels(&candidates), ["cypher", "sql"]);
     }
 
     #[test]

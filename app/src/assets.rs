@@ -10,18 +10,12 @@ use gpui_kit::{AssetSource, Result, SharedString};
 
 icon_assets!(
     ExtraIcons,
-    [Save, ListTree, Download, CircleStop, DatabasePlus, ChartNoAxesColumn, ChartPie, Code, MessageSquare, UserRound, Maximize2, Minimize2, SquareTerminal, Waypoints, Trash, Pencil]
+    [Save, ListTree, Download, CircleStop, DatabasePlus, ChartNoAxesColumn, Code, MessageSquare, UserRound, Maximize2, Minimize2, SquareTerminal, Waypoints, Trash, Pencil]
 );
 
-/// The brand mark, and the agents' marks drawn as their avatars (see
-/// `ui::agent_avatar`), served at `agents/<name>.svg` as in DuckLocal.
+/// The application brand mark.
 const BRAND: &[(&str, &[u8])] = &[
     ("brand/logo.png", include_bytes!("../assets/logo-128.png")),
-    ("agents/claude.svg", include_bytes!("../assets/agents/claude.svg")),
-    ("agents/openai.svg", include_bytes!("../assets/agents/openai.svg")),
-    ("agents/deepseek.svg", include_bytes!("../assets/agents/deepseek.svg")),
-    ("agents/gemini.svg", include_bytes!("../assets/agents/gemini.svg")),
-    ("agents/cursor.svg", include_bytes!("../assets/agents/cursor.svg")),
 ];
 
 pub struct AppAssets;

@@ -68,7 +68,7 @@ pub struct Pick {
 fn literal(value: &Json, language: Language) -> String {
     match value {
         Json::Number(n) => n.to_string(),
-        Json::Bool(b) if language == Language::Cypher => b.to_string(),
+        Json::Bool(b) => b.to_string(),
         Json::String(s) => quote(s, language),
         other => quote(&other.to_string(), language),
     }
@@ -113,63 +113,112 @@ impl Pick {
         }
     }
 }
+/// Advance past a string literal, quoted identifier, or comment starting at `i`
+/// if one begins there, returning the new byte offset.
+fn skip_non_code(text: &str, i: usize, language: Language) -> Option<usize> {
+    let bytes = text.as_bytes();
+    match *bytes.get(i)? {
+        quote @ (b'\'' | b'"') => {
+            let mut j = i + 1;
+            while j < bytes.len() {
+                if language == Language::Cypher && bytes[j] == b'\\' {
+                    j = (j + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[j] == quote {
+                    if language == Language::Sql && bytes.get(j + 1) == Some(&quote) {
+                        j += 2;
+                        continue;
+                    }
+                    return Some(j + 1);
+                }
+                j += 1;
+            }
+            Some(bytes.len())
+        }
+        b'`' => {
+            // Cypher backtick-quoted identifier; `` escapes a literal backtick.
+            let mut j = i + 1;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    if bytes.get(j + 1) == Some(&b'`') {
+                        j += 2;
+                        continue;
+                    }
+                    return Some(j + 1);
+                }
+                j += 1;
+            }
+            Some(bytes.len())
+        }
+        b'-' if bytes.get(i + 1) == Some(&b'-') && language == Language::Sql => {
+            Some(text[i..].find('\n').map_or(bytes.len(), |end| i + end + 1))
+        }
+        b'/' if bytes.get(i + 1) == Some(&b'/') => {
+            Some(text[i..].find('\n').map_or(bytes.len(), |end| i + end + 1))
+        }
+        b'/' if bytes.get(i + 1) == Some(&b'*') => Some(
+            text[i + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |end| i + 2 + end + 2),
+        ),
+        b'$' if language == Language::Sql => {
+            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+            let mut end = i + 1;
+            while end < bytes.len() && ident(bytes[end]) {
+                end += 1;
+            }
+            if bytes.get(end) == Some(&b'$') {
+                let close = format!("{}$", &text[i..end]);
+                Some(
+                    text[end + 1..]
+                        .find(&close)
+                        .map_or(bytes.len(), |at| end + 1 + at + close.len()),
+                )
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Every `$name` outside strings, quoted identifiers and comments, in order.
 /// `$1`-style positional parameters are not names and are left alone.
 pub fn placeholders(sql: &str) -> Vec<Placeholder> {
-    let bytes = sql.as_bytes();
+    placeholders_in(sql, Language::Sql)
+}
+
+/// Language-aware `$name` scan: respects Cypher `\'` escapes, `//` comments
+/// and backtick-quoted identifiers as well as SQL `''`, `--`, `/* */` and
+/// dollar-quoted strings.
+pub fn placeholders_in(text: &str, language: Language) -> Vec<Placeholder> {
+    let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut i = 0;
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     while i < bytes.len() {
-        match bytes[i] {
-            quote @ (b'\'' | b'"') => {
-                // A doubled quote inside is an escaped one; either way the
-                // scan resumes after the closing quote.
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == quote {
-                        if bytes.get(i + 1) == Some(&quote) {
-                            i += 2;
-                            continue;
-                        }
-                        break;
-                    }
-                    i += 1;
-                }
-                i += 1;
+        if let Some(next) = skip_non_code(text, i, language) {
+            i = next;
+            continue;
+        }
+        if bytes[i] == b'$' {
+            let start = i;
+            let mut end = i + 1;
+            while end < bytes.len() && ident(bytes[end]) {
+                end += 1;
             }
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                i = sql[i..].find('\n').map_or(bytes.len(), |end| i + end + 1);
+            if end > start + 1 && !bytes[start + 1].is_ascii_digit() {
+                found.push(Placeholder {
+                    name: text[start + 1..end].to_string(),
+                    range: start..end,
+                });
+                i = end;
+            } else {
+                i = end.max(start + 1);
             }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = sql[i + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |end| i + 2 + end + 2);
-            }
-            b'$' => {
-                let start = i;
-                let mut end = i + 1;
-                while end < bytes.len() && ident(bytes[end]) {
-                    end += 1;
-                }
-                let tag = &sql[start..end];
-                if bytes.get(end) == Some(&b'$') {
-                    // `$$ … $$` or `$tag$ … $tag$`: a string; skip past its end.
-                    let close = format!("{tag}$");
-                    i = sql[end + 1..]
-                        .find(&close)
-                        .map_or(bytes.len(), |at| end + 1 + at + close.len());
-                } else if end > start + 1 && !bytes[start + 1].is_ascii_digit() {
-                    found.push(Placeholder {
-                        name: sql[start + 1..end].to_string(),
-                        range: start..end,
-                    });
-                    i = end;
-                } else {
-                    i = end.max(start + 1);
-                }
-            }
-            _ => i += 1,
+        } else {
+            i += 1;
         }
     }
     found
@@ -203,7 +252,7 @@ fn unpicked(target: &Target, language: Language) -> String {
 pub fn apply(text: &str, language: Language, picks: &HashMap<String, Pick>, targets: &HashMap<String, Target>) -> String {
     // Work from the last placeholder back, so earlier ranges stay valid.
     let mut out = text.to_string();
-    for placeholder in placeholders(text).into_iter().rev() {
+    for placeholder in placeholders_in(text, language).into_iter().rev() {
         let range = placeholder.range.clone();
         if let Some(pick) = picks.get(&placeholder.name) {
             out.replace_range(range, &pick.predicate(language));
@@ -281,7 +330,7 @@ fn word_after(text: &str, at: usize) -> Option<(usize, String)> {
 /// must be in a `WHERE` (with `AND`, `OR`, `NOT` or parentheses as needed).
 pub fn placement_problems(text: &str, language: Language) -> Vec<String> {
     let mut problems = Vec::new();
-    for placeholder in placeholders(text) {
+    for placeholder in placeholders_in(text, language) {
         if clause_of(text, placeholder.range.start, language).as_deref() != Some("WHERE") {
             let name = &placeholder.name;
             problems.push(format!(
@@ -292,13 +341,32 @@ pub fn placement_problems(text: &str, language: Language) -> Vec<String> {
     problems
 }
 
-/// The clause `at` is in: the last `WHERE` or clause word before it.
+/// The clause `at` is in: the last `WHERE` or clause keyword before it,
+/// skipping string literals, quoted identifiers, and comments.
 fn clause_of(text: &str, at: usize, language: Language) -> Option<String> {
+    let head = &text[..at];
+    let bytes = head.as_bytes();
     let mut clause = None;
-    for word in text[..at].split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-        let word = word.to_ascii_uppercase();
-        if word == "WHERE" || clause_words(language).contains(&word.as_str()) {
-            clause = Some(word);
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code(head, i, language) {
+            i = next;
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let after_dot = start > 0 && bytes[start - 1] == b'.';
+            if !after_dot {
+                let word = head[start..i].to_ascii_uppercase();
+                if word == "WHERE" || clause_words(language).contains(&word.as_str()) {
+                    clause = Some(word);
+                }
+            }
+        } else {
+            i += 1;
         }
     }
     clause
@@ -438,5 +506,57 @@ mod tests {
         assert!(names("SELECT /* open $x").is_empty());
         assert!(names("SELECT $$ open $x").is_empty());
         assert_eq!(names("SELECT $x"), ["x"]);
+    }
+
+    #[test]
+    fn cypher_lexing_skips_escaped_quotes_comments_and_backticks() {
+        let cypher = |q: &str| {
+            placeholders_in(q, Language::Cypher)
+                .into_iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            cypher(r"MATCH (n) WHERE n.note = 'it\'s $fake' AND n.`$col` = 1 // $comment
+                     AND $real RETURN n"),
+            ["real"]
+        );
+        assert_eq!(
+            cypher(r"MATCH (n) WHERE n.note = 'a\\' AND $real RETURN n"),
+            ["real"]
+        );
+    }
+
+    #[test]
+    fn placement_ignores_clause_words_inside_strings_and_comments() {
+        assert!(placement_problems(
+            "MATCH (n) WHERE n.name = 'RETURN' AND $f RETURN n",
+            Language::Cypher
+        )
+        .is_empty());
+        assert!(placement_problems(
+            "MATCH (n) WHERE n.x = 1 // RETURN\nAND $f RETURN n",
+            Language::Cypher
+        )
+        .is_empty());
+        assert_eq!(
+            placement_problems("MATCH (n) RETURN 'WHERE', $f", Language::Cypher).len(),
+            1
+        );
+        assert_eq!(
+            placement_problems("SELECT 'WHERE', $f FROM t", Language::Sql).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn sql_booleans_are_not_quoted_as_strings() {
+        let pick = Pick {
+            column: "active".into(),
+            expr: None,
+            values: vec![json!(true)],
+        };
+        assert_eq!(pick.predicate(Language::Sql), "(\"active\" = true)");
+        assert_eq!(pick.predicate(Language::Cypher), "(active = true)");
     }
 }

@@ -153,18 +153,15 @@ Errors: `unsupported_source` (the graph lacks `detail.missing`; nothing ran), `n
 ## Reports
 
 ```sh
-khonsu investigate report verify FILE.report.json  # digest, result ID, cited records; exit 1 and `problems` when it fails
+khonsu investigate report verify FILE.report.json  # digest, result ID, cited records; exit 1 with error envelope and `detail.problems` when it fails
 khonsu investigate report export FILE.report.json --markdown FILE.md
 khonsu investigate report export FILE.report.json --investigation F.investigation --finding FINDING_ID  # then: khonsu open F.investigation
 khonsu investigate report replay FILE.report.json  # -d for another graph, -p to change or re-give a parameter
-khonsu investigate report note FILE.report.json --hypothesis "…" --by NAME [--finding FINDING_ID]
-khonsu investigate report note FILE.report.json --conclusion "…" --by NAME
-khonsu investigate report review FILE.report.json --finding FINDING_ID --state confirmed|rejected|needs-more --by NAME [--note "…"]
 ```
 
-A report is `{format: "khonsu-report", version, result_id, created_at, created_by, template, run, snapshot?, actions, notes, reviews, digest}`. `result_id` is the same for the same template, parameters and graph contents. `actions` lists the run, each step and every note and review in order: `{seq, at, actor, action: run|step|note|review, id, outcome, caps?, error?}`.
+A report is `{format: "khonsu-report", version, result_id, created_at, created_by, template, run, snapshot?, digest}`. `result_id` is the same for the same template, parameters and graph contents.
 
-`replay` gives `{graph_state, differences, saved_result_id, result_id, same, unchanged, added, removed, run, verified, problems}` and does not change the report. `note` and `review` fail with kind `invalid` on a file that does not verify, and `not_found` for a finding that is not in it. `--investigation` fails with kind `invalid` for a finding with no path. Hypotheses are anyone's; reviews and conclusions are a person's. See `docs/reports.md`.
+`replay` gives `{graph_state, differences, saved_result_id, result_id, same, unchanged, added, removed, run, verified, problems}` and does not change the report. `--investigation` fails with kind `invalid` for a finding with no path. See `docs/reports.md`.
 
 ## Snapshots and diff
 
@@ -191,7 +188,7 @@ Every answer has `ontology_versions` (`id`, `revision`, `origin`: `builtin`, `us
 
 ## Graph analysis
 
-HawDB's Cypher has no shortest paths, centrality or communities; `khonsu graph analyze` computes them in memory, after networkx's definitions (results match networkx on the same graph).
+HawDB's Cypher has no centrality, communities or weighted shortest paths; `khonsu graph analyze` computes them in memory, after networkx's definitions (results match networkx on the same graph).
 
 ```bash
 khonsu graph analyze summary     --db DIR                  # size, density, components, clustering, max core, diameter
@@ -256,10 +253,11 @@ khonsu dash comments dash.dash [--all]
 khonsu dash comments dash.dash --reply c1 --text "Sorted by count" [--resolve]
 khonsu dash comments dash.dash --add callers --text "Is this the whole chain?"
 khonsu dash comments dash.dash --resolve c1 | --reopen c1
-khonsu dash presence dash.dash --doing editing|reading|idle [--plot a,b] [--agent NAME]
 khonsu open dash.dash | DIR [--no-launch]
 khonsu open --cypher "MATCH (n) RETURN n LIMIT 50" --run
 khonsu open --state [dash.dash] [--active]
 ```
 
-`dash check` success: `{file, ok, warnings: [...], queries: [{name, language, line, rows, columns: [{name, type}], graph?: {nodes, relationships, sampled_rows?}}], filters: [{name, plot, column, match, queries}], plots: [...]}`. Comments live in `FILE.comments.json` beside the spec. `dash presence` and `dash comments` tell a running window what you are doing (`{"delivered": false}` when none runs; not an error). `open --state` reports the window's graph and its tabs: each query tab's text and result summary (columns, counts, first 20 rows, or the error), each dashboard's plots, failures and picks.
+`dash check` success: `{file, ok, warnings: [...], queries: [{name, language, line, rows, columns: [{name, type}], graph?: {nodes, relationships, sampled_rows?}}], filters: [{name, plot, column, match, queries}], plots: [...]}`. Comments live in `FILE.comments.json` beside the spec. `open --state` reports the window's graph and its tabs, including each query tab's text and result summary (columns, counts, first 20 rows, or the error), and each dashboard's plots, failures and picks.
+
+`dash presence` remains available for older clients. Its `delivered` field reports delivery of the message, and the current window no longer shows presence markers.

@@ -12,7 +12,7 @@ HawDB product.
 | --- | --- |
 | `app/` | The desktop app: GPUI with gpui-kit (DuckLocal's shell) and [gpui-graph](https://github.com/JetSquirrel/gpui-graph) for the canvas |
 | `crates/khonsu-core` | HawDB access, writer lock, results, schema, plugin host, merge writer, settings |
-| `crates/khonsu-dash` | `.dash` dashboards: parse, validate, filters, `check`, comments, presence, the window link |
+| `crates/khonsu-dash` | `.dash` dashboards: parsing, validation, filters, `check`, comments, and the window link |
 | `crates/khonsu-cli` | `khonsu`, the windowless JSON CLI for agents and scripts; the app runs it when called as `khonsu` or with a subcommand |
 | `crates/khonsu-plugin-protocol` | The data-source plugin protocol (JSON lines over stdio); see [docs/plugins.md](docs/plugins.md) to write a plugin in any language |
 | `plugins/csv` | The built-in CSV plugin |
@@ -104,10 +104,11 @@ khonsu investigate report replay db.report.json
 Every finding names the records behind it, the caps that applied and what was
 missing. See [templates](docs/templates.md) and [reports](docs/reports.md).
 
-## HawDB 0.34.0 notes
+## HawDB 0.39.0 notes
 
-KhonsuGraph pins HawDB to 0.34.0. See the [0.34 upgrade validation](docs/hawdb-0.34-upgrade.md)
-for compatibility checks and their scope, and the [0.27](docs/hawdb-0.27-upgrade.md), [0.24](docs/hawdb-0.24-upgrade.md), [0.22](docs/hawdb-0.22-upgrade.md), [0.19](docs/hawdb-0.19-upgrade.md), [0.15](docs/hawdb-0.15-upgrade.md), [0.12](docs/hawdb-0.12-upgrade.md) and [0.11 validation](docs/hawdb-0.11-upgrade.md)
+KhonsuGraph pins HawDB to 0.39.0. The engine tests compare the schema and
+fingerprint of graphs saved by 0.34.0 and 0.39.0. See the
+[0.34](docs/hawdb-0.34-upgrade.md), [0.27](docs/hawdb-0.27-upgrade.md), [0.24](docs/hawdb-0.24-upgrade.md), [0.22](docs/hawdb-0.22-upgrade.md), [0.19](docs/hawdb-0.19-upgrade.md), [0.15](docs/hawdb-0.15-upgrade.md), [0.12](docs/hawdb-0.12-upgrade.md) and [0.11 validation](docs/hawdb-0.11-upgrade.md)
 for earlier database compatibility checks.
 
 - Graphs written before HawDB 0.31, by every KhonsuGraph build up to v0.3.0,

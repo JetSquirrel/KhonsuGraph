@@ -29,9 +29,11 @@ khonsu plugin marketplace list
 khonsu plugin marketplace remove team-plugins
 ```
 
-A marketplace is known by the `name` in its index, or by `--name`. Adding the
-same name again replaces it. `khonsu plugin marketplace remove official` turns the
-official one off, and `khonsu plugin marketplace restore` brings it back.
+A marketplace is known by the `name` in its index, or by `--name`. An index
+cannot claim the reserved `official` name when `--name` is omitted, and adding a
+name that already points elsewhere is refused unless `--force` is passed.
+`khonsu plugin marketplace remove official` turns the official one off, and
+`khonsu plugin marketplace restore` brings it back.
 
 `khonsu plugin search [words]` lists every plugin with its version and declared
 permissions, the version installed here, and whether a newer one is listed. A
@@ -52,12 +54,14 @@ when it lists a newer version. `--dry-run` only says what would change.
 - The package must hold the plugin and version that were listed.
 - Everything a local install checks still applies: paths that leave the folder,
   symbolic links and oversized archives are refused.
-- Indexes and packages are read over HTTPS, never plain HTTP.
+- Indexes and packages are read over HTTPS, never plain HTTP (including
+  redirects and persisted `marketplaces.json` entries).
 
 Installing is not approving. A plugin from a marketplace needs approval before
 it runs, and an updated one needs it again, because its files changed. `--yes`
 approves in the same step when a person runs it; run by an agent it approves
-nothing and exits 4 (see [plugin security](plugin-security.md#approval-is-a-persons)).
+nothing and exits 4 (`update --yes` refuses before replacing already-installed
+plugins; see [plugin security](plugin-security.md#approval-is-a-persons)).
 The marketplace's `permissions` are for reading
 before you download: approval goes by the installed manifest.
 

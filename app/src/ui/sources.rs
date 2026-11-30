@@ -24,6 +24,31 @@ use crate::state::AppState;
 
 const DIALOG_WIDTH: f32 = 640.;
 
+/// Normalize any JSON secret value to the exact string stored in the OS
+/// keychain, so `test`, `preview`, and `sync` always send identical payloads.
+fn secret_to_string(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| value.to_string())
+}
+
+/// Heuristic for `FieldKind::File` fields that expect a folder path (such as
+/// `folders` plugin's `root` or AWS `fixture_dir`).
+fn looks_like_directory_field(field: &ConfigField) -> bool {
+    let key = field.key.to_ascii_lowercase();
+    let label = field.label.to_ascii_lowercase();
+    let help = field.help.to_ascii_lowercase();
+    let has_word = |hay: &str| {
+        hay.contains("folder")
+            || hay.contains("directory")
+            || hay.contains("dir")
+            || hay.contains("文件夹")
+            || hay.contains("目录")
+    };
+    key == "root" || has_word(&key) || has_word(&label) || has_word(&help)
+}
+
 /// Set to stop the running sync or preview; the plugin process is killed.
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
@@ -469,7 +494,9 @@ impl SourceForm {
                 }
             };
             if field.secret {
-                secret_values.insert(field.key.clone(), value);
+                // Keychain storage always persists and reloads secrets as
+                // strings; normalize here so test/preview match sync identically.
+                secret_values.insert(field.key.clone(), Value::String(secret_to_string(&value)));
             } else {
                 config.insert(field.key.clone(), value);
             }
@@ -591,6 +618,9 @@ impl SourceForm {
 
     /// Save the source (secrets to the keychain), then run a full sync.
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let (config, secret_values) = match self.values(cx) {
             Ok(v) => v,
             Err(e) => {
@@ -602,6 +632,18 @@ impl SourceForm {
         let Some(graph) = self.state.read(cx).graph.clone() else {
             return;
         };
+        if graph.read_only {
+            self.message = Some((false, tr("sources.read_only").to_string()));
+            cx.notify();
+            return;
+        }
+        // Validate that sources.json is readable before writing anything to
+        // the OS keychain, so a corrupt config never leaves orphan secrets.
+        if let Err(e) = settings::try_load_sources() {
+            self.message = Some((false, e.to_string()));
+            cx.notify();
+            return;
+        }
         let name = {
             let typed = self.name.read(cx).value().trim().to_string();
             if typed.is_empty() {
@@ -615,20 +657,32 @@ impl SourceForm {
             .as_ref()
             .map(|s| s.id.clone())
             .unwrap_or_else(|| settings::new_source_id(&name));
-        let mut secret_keys = self.existing.as_ref().map(|s| s.secret_keys.clone()).unwrap_or_default();
+        let existing_keys: Vec<String> = self
+            .existing
+            .as_ref()
+            .map(|s| s.secret_keys.clone())
+            .unwrap_or_default();
+        let mut secret_keys = existing_keys.clone();
+        let mut newly_written: Vec<String> = Vec::new();
         for (key, value) in &secret_values {
-            let text = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+            let text = secret_to_string(value);
             if let Err(e) = secrets::set(&id, key, &text) {
+                for written in &newly_written {
+                    let _ = secrets::delete(&id, written);
+                }
                 self.message = Some((false, trf("sources.keychain_failed", &[&e])));
                 cx.notify();
                 return;
+            }
+            if !existing_keys.contains(key) {
+                newly_written.push(key.clone());
             }
             if !secret_keys.contains(key) {
                 secret_keys.push(key.clone());
             }
         }
         let source = Source {
-            id,
+            id: id.clone(),
             name,
             plugin: self.info.id().to_string(),
             graph: graph.path,
@@ -640,6 +694,9 @@ impl SourceForm {
             runs: self.existing.as_ref().map(|s| s.runs.clone()).unwrap_or_default(),
         };
         if let Err(e) = settings::upsert_source(source.clone()) {
+            for written in &newly_written {
+                let _ = secrets::delete(&id, written);
+            }
             self.message = Some((false, e.to_string()));
             cx.notify();
             return;
@@ -729,18 +786,36 @@ fn notify_report(report: &SyncReport, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Sync a configured source from the sidebar.
+/// Sync a configured source from the sidebar (incremental when a cursor exists,
+/// otherwise full).
 pub fn sync(state: Entity<AppState>, source: Source, window: &mut Window, cx: &mut App) {
+    let mode = if source.cursor.is_some() {
+        SyncMode::Incremental
+    } else {
+        SyncMode::Full
+    };
+    sync_with_mode(state, source, mode, window, cx);
+}
+
+/// Force a full sync of a configured source from the sidebar even when an
+/// incremental cursor exists (pruning stale records).
+pub fn full_sync(state: Entity<AppState>, source: Source, window: &mut Window, cx: &mut App) {
+    sync_with_mode(state, source, SyncMode::Full, window, cx);
+}
+
+fn sync_with_mode(
+    state: Entity<AppState>,
+    source: Source,
+    mode: SyncMode,
+    window: &mut Window,
+    cx: &mut App,
+) {
     CANCEL.store(false, Ordering::Relaxed);
     let progress = Arc::new(Mutex::new(None::<String>));
     show_progress(state.clone(), source.name.clone(), progress.clone(), window, cx);
     window
         .spawn(cx, async move |cx| {
-            let result = smol::unblock(move || {
-                let mode = if source.cursor.is_some() { SyncMode::Incremental } else { SyncMode::Full };
-                run_sync(&source, mode, false, &progress)
-            })
-            .await;
+            let result = smol::unblock(move || run_sync(&source, mode, false, &progress)).await;
             cx.update(move |window, cx| finish(state, result, window, cx)).ok();
         })
         .detach();
@@ -838,30 +913,65 @@ impl Render for SourceForm {
                 FieldInput::Text(state) => {
                     let mut row = h_flex().gap_1().child(div().flex_1().child(Input::new(state).small()));
                     if field.kind == FieldKind::File {
-                        let state = state.clone();
-                        row = row.child(Button::new(("browse", ix)).small().outline().label(tr("sources.browse")).on_click(
-                            move |_, window, cx| {
-                                let rx = cx.prompt_for_paths(PathPromptOptions {
-                                    files: true,
-                                    directories: false,
-                                    multiple: false,
-                                    prompt: None,
-                                });
-                                let state = state.clone();
-                                window
-                                    .spawn(cx, async move |cx| {
-                                        if let Ok(Ok(Some(paths))) = rx.await {
-                                            if let Some(path) = paths.into_iter().next() {
-                                                cx.update(|window, cx| {
-                                                    state.update(cx, |s, cx| s.set_value(path.display().to_string(), window, cx))
+                        let pick_path = |state: Entity<InputState>,
+                                         files: bool,
+                                         directories: bool,
+                                         window: &mut Window,
+                                         cx: &mut App| {
+                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                files,
+                                directories,
+                                multiple: false,
+                                prompt: None,
+                            });
+                            window
+                                .spawn(cx, async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        if let Some(path) = paths.into_iter().next() {
+                                            cx.update(|window, cx| {
+                                                state.update(cx, |s, cx| {
+                                                    s.set_value(path.display().to_string(), window, cx)
                                                 })
-                                                .ok();
-                                            }
+                                            })
+                                            .ok();
                                         }
-                                    })
-                                    .detach();
-                            },
-                        ));
+                                    }
+                                })
+                                .detach();
+                        };
+                        let state_primary = state.clone();
+                        let dir_hint = looks_like_directory_field(field);
+                        row = row.child(
+                            Button::new(("browse", ix))
+                                .small()
+                                .outline()
+                                .label(tr("sources.browse"))
+                                .on_click(move |_, window, cx| {
+                                    // macOS/Linux dialogs allow picking either a file or a folder
+                                    // in one prompt; on Windows, setting both picks folders only,
+                                    // so pick the primary mode by field hint.
+                                    let (files, directories) = if cfg!(windows) {
+                                        (!dir_hint, dir_hint)
+                                    } else {
+                                        (true, true)
+                                    };
+                                    pick_path(state_primary.clone(), files, directories, window, cx);
+                                }),
+                        );
+                        #[cfg(windows)]
+                        if !dir_hint {
+                            let state_dir = state.clone();
+                            row = row.child(
+                                Button::new(("browse-dir", ix))
+                                    .small()
+                                    .outline()
+                                    .icon(IconName::Folder)
+                                    .tooltip(tr("sources.browse_folder"))
+                                    .on_click(move |_, window, cx| {
+                                        pick_path(state_dir.clone(), false, true, window, cx);
+                                    }),
+                            );
+                        }
                     }
                     row.into_any_element()
                 }
@@ -1046,4 +1156,34 @@ fn run_rebuild(state: Entity<AppState>, path: std::path::PathBuf, window: &mut W
             .ok();
         })
         .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{looks_like_directory_field, secret_to_string};
+    use khonsu_core::protocol::{ConfigField, FieldKind};
+    use serde_json::json;
+
+    #[test]
+    fn secret_serialization_matches_keychain_string_form() {
+        assert_eq!(secret_to_string(&json!("tok")), "tok");
+        assert_eq!(secret_to_string(&json!(12345)), "12345");
+        assert_eq!(secret_to_string(&json!({"k": "v"})), r#"{"k":"v"}"#);
+    }
+
+    #[test]
+    fn directory_field_heuristic_distinguishes_folders_and_files() {
+        let field = |key: &str, label: &str, help: &str| ConfigField {
+            key: key.into(),
+            label: label.into(),
+            kind: FieldKind::File,
+            required: true,
+            secret: false,
+            default: None,
+            help: help.into(),
+        };
+        assert!(looks_like_directory_field(&field("root", "Folder", "The folder to read")));
+        assert!(looks_like_directory_field(&field("fixture_dir", "Fixture", "")));
+        assert!(!looks_like_directory_field(&field("node_file", "Node file", "CSV with one node per row")));
+    }
 }

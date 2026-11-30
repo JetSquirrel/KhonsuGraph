@@ -72,8 +72,7 @@ impl Dashboard {
                             .border_color(border)
                             .rounded(px(PANEL_RADIUS))
                     })
-                    .child(self.render_plot(ix, window, cx))
-                    .children(self.render_plot_presence(ix, cx)),
+                    .child(self.render_plot(ix, window, cx)),
             );
         div()
             .size_full()
@@ -144,7 +143,7 @@ impl Dashboard {
             .iter()
             .map(|&ix| {
                 let plot = &self.plots[ix];
-                if plot.kind != "table" || plot.failure.is_some() {
+                if !plot.shows_table() || plot.failure.is_some() {
                     return None;
                 }
                 let result = self.results.get(&plot.query)?;

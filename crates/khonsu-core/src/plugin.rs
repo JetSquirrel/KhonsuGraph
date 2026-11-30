@@ -21,7 +21,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -74,6 +74,40 @@ impl PluginInfo {
             }
         }
         exe
+    }
+
+    /// Checks that `entry` refers to an existing executable and, when `entry[0]`
+    /// is a bare program found on `PATH` (such as `python3` or `node`), that the
+    /// script file named in `entry[1..]` exists inside the plugin folder.
+    fn validate_entry(&self) -> Result<(), PluginError> {
+        let exe = self.executable();
+        if !exe.is_file() {
+            return Err(PluginError::Invalid {
+                path: exe,
+                message: "entry executable not found".into(),
+            });
+        }
+        let mut local = self.dir.join(&self.manifest.entry[0]);
+        if cfg!(windows) && local.extension().is_none() {
+            local.set_extension("exe");
+        }
+        if !local.is_file() {
+            // A program on PATH: every argument that names a file (it has an
+            // extension or a folder in it, and is not a flag) must be in the
+            // plugin folder, so `python3 plugin.py` fails at install when
+            // `plugin.py` is missing rather than at the first sync.
+            let looks_like_file = |arg: &str| !arg.starts_with('-') && (arg.contains(['/', '\\']) || Path::new(arg).extension().is_some());
+            for script in self.manifest.entry[1..].iter().filter(|arg| looks_like_file(arg)) {
+                let script_path = self.dir.join(script);
+                if !script_path.is_file() {
+                    return Err(PluginError::Invalid {
+                        path: script_path,
+                        message: format!("entry script {script:?} not found in the plugin folder"),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The one place a plugin's process is made, for every operation, so it is
@@ -178,6 +212,17 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest, PluginError> {
 
 pub(crate) fn is_valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Collision-free staging/temp name using PID, timestamp nanos, and an atomic counter.
+pub(crate) fn unique_temp_name(prefix: &str, suffix: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}-{}-{nanos}-{seq}{suffix}", std::process::id())
 }
 
 /// An absolute path, a drive, or a `..` part, on any platform: a manifest is
@@ -381,10 +426,7 @@ pub fn install_expecting(from: &Path, expect: Option<(&str, &str)>) -> Result<Pl
     // before it in place.
     let plugins = settings::plugins_dir();
     fs::create_dir_all(&plugins)?;
-    let staging = plugins.join(format!(".install-{}", std::process::id()));
-    if staging.exists() {
-        fs::remove_dir_all(&staging)?;
-    }
+    let staging = plugins.join(unique_temp_name(".install", ""));
     let result = (|| {
         copy_dir(from, &staging)?;
         let staged = PluginInfo {
@@ -392,25 +434,55 @@ pub fn install_expecting(from: &Path, expect: Option<(&str, &str)>) -> Result<Pl
             dir: staging.clone(),
             builtin: false,
         };
-        if !staged.executable().is_file() {
-            return Err(PluginError::Invalid {
-                path: staged.executable(),
-                message: "entry executable not found".into(),
-            });
-        }
+        staged.validate_entry()?;
         let dest = plugins.join(&manifest.id);
-        if dest.exists() {
-            fs::remove_dir_all(&dest)?;
+        let backup = if dest.exists() {
+            let backup = plugins.join(unique_temp_name(&format!(".backup-{}", manifest.id), ""));
+            fs::rename(&dest, &backup)?;
+            Some(backup)
+        } else {
+            None
+        };
+        let swapped = (|| -> Result<PluginInfo, PluginError> {
+            fs::rename(&staging, &dest)?;
+            let installed = PluginInfo {
+                manifest: read_manifest(&dest)?,
+                dir: dest.clone(),
+                builtin: false,
+            };
+            installed.validate_entry()?;
+            Ok(installed)
+        })();
+        match swapped {
+            Ok(installed) => {
+                if let Some(backup) = backup {
+                    let _ = fs::remove_dir_all(&backup);
+                }
+                Ok(installed)
+            }
+            Err(err) => {
+                let _ = fs::remove_dir_all(&dest);
+                if let Some(backup) = backup {
+                    let _ = fs::rename(&backup, &dest);
+                }
+                Err(err)
+            }
         }
-        fs::rename(&staging, &dest)?;
-        Ok(PluginInfo {
-            manifest,
-            dir: dest,
-            builtin: false,
-        })
     })();
     let _ = fs::remove_dir_all(&staging);
     result
+}
+
+fn forget_approval(id: &str) -> std::io::Result<()> {
+    let path = settings::config_dir().join("approvals.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    crate::store::update(&path, |approvals: &mut Vec<settings::Approval>| {
+        approvals.retain(|a| a.plugin != id);
+        Ok::<_, std::io::Error>(())
+    })
+    .map(|_| ())
 }
 
 pub fn uninstall(id: &str) -> Result<(), PluginError> {
@@ -422,6 +494,7 @@ pub fn uninstall(id: &str) -> Result<(), PluginError> {
         return Err(PluginError::NotFound(id.to_string()));
     }
     fs::remove_dir_all(dir)?;
+    let _ = forget_approval(id);
     let _ = crate::marketplace::forget_origin(id);
     Ok(())
 }
@@ -434,10 +507,7 @@ fn install_archive(archive: &Path, expect: Option<(&str, &str)>) -> Result<Plugi
         message,
     };
     let mut zip = zip::ZipArchive::new(fs::File::open(archive)?).map_err(|e| invalid(format!("not a zip archive: {e}")))?;
-    let staging = settings::plugins_dir().join(format!(".unpack-{}", std::process::id()));
-    if staging.exists() {
-        fs::remove_dir_all(&staging)?;
-    }
+    let staging = settings::plugins_dir().join(unique_temp_name(".unpack", ""));
     fs::create_dir_all(&staging)?;
     let result = (|| {
         unpack(&mut zip, &staging, MAX_ARCHIVE_BYTES, MAX_ARCHIVE_ENTRIES).map_err(|message| match message {
@@ -577,28 +647,58 @@ fn read_line_capped(reader: &mut impl BufRead, max: usize, truncate: bool) -> st
     Ok(Some(Ok(String::from_utf8_lossy(&line).into_owned())))
 }
 
-/// Collects the last lines a plugin wrote to stderr, for error messages.
-fn drain_stderr(child: &mut Child) -> Arc<Mutex<VecDeque<String>>> {
-    let tail = Arc::new(Mutex::new(VecDeque::new()));
-    if let Some(stderr) = child.stderr.take() {
-        let tail = Arc::clone(&tail);
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            while let Ok(Some(line)) = read_line_capped(&mut reader, MAX_STDERR_LINE, true) {
-                let mut tail = tail.lock().unwrap();
-                tail.push_back(line.unwrap_or_default());
-                if tail.len() > 20 {
-                    tail.pop_front();
-                }
-            }
-        });
-    }
-    tail
+/// Collects the last lines a plugin wrote to stderr, for error messages, and
+/// lets the caller join the drainer thread before assembling a failure.
+struct StderrDrain {
+    tail: Arc<Mutex<VecDeque<String>>>,
+    handle: Option<thread::JoinHandle<()>>,
 }
 
-fn failure(plugin: &PluginInfo, message: String, stderr: &Mutex<VecDeque<String>>) -> PluginError {
+impl StderrDrain {
+    fn start(child: &mut Child) -> Self {
+        let tail = Arc::new(Mutex::new(VecDeque::new()));
+        let handle = child.stderr.take().map(|stderr| {
+            let tail = Arc::clone(&tail);
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                while let Ok(Some(line)) = read_line_capped(&mut reader, MAX_STDERR_LINE, true) {
+                    let mut tail = tail.lock().unwrap();
+                    tail.push_back(line.unwrap_or_default());
+                    if tail.len() > 20 {
+                        tail.pop_front();
+                    }
+                }
+            })
+        });
+        Self { tail, handle }
+    }
+
+    /// Joins the stderr drainer thread (call after `child.wait()`) and returns
+    /// the captured trailing lines. A program the plugin started can keep
+    /// stderr open after the plugin has gone, so the wait is bounded.
+    fn finish(&mut self) -> Vec<String> {
+        if let Some(handle) = self.handle.take() {
+            join_briefly(handle);
+        }
+        self.tail.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+/// Joins a helper thread of a plugin's process, waiting at most a moment: one
+/// blocked on a pipe a grandchild still holds is left to finish on its own.
+fn join_briefly(handle: thread::JoinHandle<()>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !handle.is_finished() && std::time::Instant::now() < deadline {
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    }
+}
+
+fn failure(plugin: &PluginInfo, message: String, stderr: &[String]) -> PluginError {
     // Plugins often print the same error to stderr; show it once.
-    let tail: Vec<String> = stderr.lock().unwrap().iter().filter(|line| line.trim() != message.trim()).cloned().collect();
+    let tail: Vec<String> = stderr.iter().filter(|line| line.trim() != message.trim()).cloned().collect();
     let message = if tail.is_empty() {
         message
     } else {
@@ -607,6 +707,18 @@ fn failure(plugin: &PluginInfo, message: String, stderr: &Mutex<VecDeque<String>
     PluginError::Failed {
         plugin: plugin.id().to_string(),
         message,
+    }
+}
+
+fn wait_within(child: &mut Child, deadline: std::time::Instant) -> std::io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            return Ok(None);
+        };
+        thread::sleep(left.min(std::time::Duration::from_millis(10)));
     }
 }
 
@@ -621,6 +733,7 @@ fn describe_within(plugin: &PluginInfo, timeout: std::time::Duration) -> Result<
         plugin: plugin.id().to_string(),
         message,
     };
+    let deadline = std::time::Instant::now() + timeout;
     let mut child = plugin
         .command()?
         .arg("describe")
@@ -629,32 +742,48 @@ fn describe_within(plugin: &PluginInfo, timeout: std::time::Duration) -> Result<
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| failed(format!("cannot start {}: {e}", plugin.executable().display())))?;
-    let stderr = drain_stderr(&mut child);
+    let mut stderr = StderrDrain::start(&mut child);
     let stdout = child.stdout.take().expect("stdout is piped");
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut text = Vec::new();
-        let read = stdout.take(MAX_OUTPUT_BYTES).read_to_end(&mut text);
+        let read = stdout.take(MAX_OUTPUT_BYTES + 1).read_to_end(&mut text);
         let _ = tx.send(read.map(|_| text));
     });
     let Ok(read) = rx.recv_timeout(timeout) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(failed(format!("describe took more than {} seconds", timeout.as_secs())));
+        let stderr_lines = stderr.finish();
+        return Err(failure(plugin, format!("describe took more than {} seconds", timeout.as_secs()), &stderr_lines));
     };
-    // Past the cap the reader has stopped, and nothing else will end the plugin.
-    let _ = child.kill();
-    let _ = child.wait();
     let text = read?;
+    if text.len() as u64 > MAX_OUTPUT_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        let stderr_lines = stderr.finish();
+        return Err(failure(plugin, format!("describe output was longer than {MAX_OUTPUT_BYTES} bytes"), &stderr_lines));
+    }
+    let Some(status) = wait_within(&mut child, deadline)? else {
+        let _ = child.kill();
+        let _ = child.wait();
+        let stderr_lines = stderr.finish();
+        return Err(failure(plugin, format!("describe took more than {} seconds", timeout.as_secs()), &stderr_lines));
+    };
+    let stderr_lines = stderr.finish();
+    if !status.success() {
+        return Err(failure(plugin, format!("describe exited ({status})"), &stderr_lines));
+    }
     for line in String::from_utf8_lossy(&text).lines() {
         if let Some(Ok(Message::Describe(describe))) = parse_line(line) {
             return Ok(describe);
         }
     }
-    Err(failure(plugin, "no describe message".into(), &stderr))
+    Err(failure(plugin, "no describe message".into(), &stderr_lines))
 }
 
-fn spawn(plugin: &PluginInfo, operation: &str, request: &Request) -> Result<Child, PluginError> {
+fn spawn(plugin: &PluginInfo, operation: &str, request: &Request) -> Result<(Child, thread::JoinHandle<()>), PluginError> {
+    let mut line = serde_json::to_vec(request).map_err(std::io::Error::other)?;
+    line.push(b'\n');
     let mut child = plugin
         .command()?
         .arg(operation)
@@ -667,10 +796,12 @@ fn spawn(plugin: &PluginInfo, operation: &str, request: &Request) -> Result<Chil
             message: format!("cannot start {}: {e}", plugin.executable().display()),
         })?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
-    serde_json::to_writer(&mut stdin, request).map_err(std::io::Error::other)?;
-    stdin.write_all(b"\n")?;
-    drop(stdin);
-    Ok(child)
+    // Write stdin on a dedicated thread so large payloads cannot deadlock with
+    // unread stdout/stderr pipes before draining begins.
+    let writer = thread::spawn(move || {
+        let _ = stdin.write_all(&line);
+    });
+    Ok((child, writer))
 }
 
 pub fn test(plugin: &PluginInfo, request: &Request) -> Result<(bool, String), PluginError> {
@@ -678,32 +809,73 @@ pub fn test(plugin: &PluginInfo, request: &Request) -> Result<(bool, String), Pl
 }
 
 fn test_within(plugin: &PluginInfo, request: &Request, timeout: std::time::Duration) -> Result<(bool, String), PluginError> {
-    let mut child = spawn(plugin, "test", request)?;
-    let stderr = drain_stderr(&mut child);
+    let deadline = std::time::Instant::now() + timeout;
+    let (mut child, stdin_writer) = spawn(plugin, "test", request)?;
+    let mut stderr = StderrDrain::start(&mut child);
     let out = child.stdout.take().expect("stdout is piped");
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut text = Vec::new();
-        let read = out.take(MAX_OUTPUT_BYTES).read_to_end(&mut text);
+        let read = out.take(MAX_OUTPUT_BYTES + 1).read_to_end(&mut text);
         let _ = tx.send(read.map(|_| text));
     });
     // A plugin that never answers, or keeps its output open after it has, is
     // ended rather than waited on.
-    let read = rx.recv_timeout(timeout);
-    let _ = child.kill();
-    let _ = child.wait();
-    let Ok(read) = read else {
-        return Err(failure(plugin, format!("test took more than {} seconds", timeout.as_secs()), &stderr));
+    let Ok(read) = rx.recv_timeout(timeout) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        join_briefly(stdin_writer);
+        let stderr_lines = stderr.finish();
+        return Err(scrub_error(
+            failure(plugin, format!("test took more than {} seconds", timeout.as_secs()), &stderr_lines),
+            &request.secrets,
+        ));
     };
     let stdout = read?;
+    if stdout.len() as u64 > MAX_OUTPUT_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        join_briefly(stdin_writer);
+        let stderr_lines = stderr.finish();
+        return Err(scrub_error(
+            failure(plugin, format!("test output was longer than {MAX_OUTPUT_BYTES} bytes"), &stderr_lines),
+            &request.secrets,
+        ));
+    }
+    let Some(status) = wait_within(&mut child, deadline)? else {
+        let _ = child.kill();
+        let _ = child.wait();
+        join_briefly(stdin_writer);
+        let stderr_lines = stderr.finish();
+        return Err(scrub_error(
+            failure(plugin, format!("test took more than {} seconds", timeout.as_secs()), &stderr_lines),
+            &request.secrets,
+        ));
+    };
+    join_briefly(stdin_writer);
+    let stderr_lines = stderr.finish();
     for line in String::from_utf8_lossy(&stdout).lines() {
         match parse_line(line) {
-            Some(Ok(Message::TestResult { ok, message })) => return Ok((ok, scrub(&message, &request.secrets))),
+            Some(Ok(Message::TestResult { ok: true, message })) => {
+                if !status.success() {
+                    return Err(scrub_error(
+                        failure(plugin, format!("test exited ({status})"), &stderr_lines),
+                        &request.secrets,
+                    ));
+                }
+                return Ok((true, scrub(&message, &request.secrets)));
+            }
+            Some(Ok(Message::TestResult { ok: false, message })) => return Ok((false, scrub(&message, &request.secrets))),
             Some(Ok(Message::Error { message })) => return Ok((false, scrub(&message, &request.secrets))),
             _ => {}
         }
     }
-    Err(scrub_error(failure(plugin, "no test result".into(), &stderr), &request.secrets))
+    let reason = if status.success() {
+        "no test result".into()
+    } else {
+        format!("test exited ({status}) without a result")
+    };
+    Err(scrub_error(failure(plugin, reason, &stderr_lines), &request.secrets))
 }
 
 /// What happens during a sync, for progress display.
@@ -743,8 +915,14 @@ pub fn run_sync(
     mut on_event: impl FnMut(SyncEvent),
     mut on_record: impl FnMut(Record) -> Result<(), PluginError>,
 ) -> Result<SyncEnd, PluginError> {
-    let mut child = spawn(plugin, "sync", request)?;
-    let stderr = drain_stderr(&mut child);
+    enum LoopError {
+        Cancelled,
+        Failed(String),
+        Other(PluginError),
+    }
+
+    let (mut child, stdin_writer) = spawn(plugin, "sync", request)?;
+    let mut stderr = StderrDrain::start(&mut child);
     let stdout = child.stdout.take().expect("stdout is piped");
 
     // Read on a thread so cancellation does not wait for the next line. The queue
@@ -767,13 +945,13 @@ pub fn run_sync(
     let result = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
-            break Err(PluginError::Cancelled);
+            break Err(LoopError::Cancelled);
         }
         let line = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(Ok(line)) => line,
             Ok(Err(())) => {
                 let _ = child.kill();
-                break Err(failure(plugin, format!("a line of output was longer than {MAX_LINE_BYTES} bytes"), &stderr));
+                break Err(LoopError::Failed(format!("a line of output was longer than {MAX_LINE_BYTES} bytes")));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
@@ -784,7 +962,7 @@ pub fn run_sync(
             Some(Err(err)) => {
                 let _ = child.kill();
                 let shown: String = line.chars().take(200).collect();
-                break Err(failure(plugin, format!("invalid output line: {err}: {shown}"), &stderr));
+                break Err(LoopError::Failed(format!("invalid output line: {err}: {shown}")));
             }
         };
         let step = match message {
@@ -816,25 +994,40 @@ pub fn run_sync(
             }
             Message::Error { message } => {
                 let _ = child.kill();
-                break Err(failure(plugin, message, &stderr));
+                break Err(LoopError::Failed(message));
             }
             Message::Describe(_) | Message::TestResult { .. } | Message::Finding(_) | Message::AnalysisDone { .. } => Ok(()),
         };
         if let Err(err) = step {
             let _ = child.kill();
-            break Err(err);
+            break Err(LoopError::Other(err));
         }
         if (nodes + edges) % 500 == 0 && nodes + edges > 0 {
             on_event(SyncEvent::Counts { nodes, edges });
         }
     };
+    drop(rx);
     let status = child.wait()?;
-    result?;
+    join_briefly(stdin_writer);
+    let stderr_lines = stderr.finish();
+    match result {
+        Ok(()) => {}
+        Err(LoopError::Cancelled) => return Err(PluginError::Cancelled),
+        Err(LoopError::Failed(message)) => return Err(failure(plugin, message, &stderr_lines)),
+        Err(LoopError::Other(err)) => return Err(err),
+    }
     if !done {
         return Err(failure(
             plugin,
             format!("plugin exited ({status}) without reporting done; records already written are kept and the next sync reconciles them"),
-            &stderr,
+            &stderr_lines,
+        ));
+    }
+    if !status.success() {
+        return Err(failure(
+            plugin,
+            format!("plugin exited ({status}) after reporting done; records already written are kept and the next sync reconciles them"),
+            &stderr_lines,
         ));
     }
     on_event(SyncEvent::Counts { nodes, edges });
@@ -869,16 +1062,18 @@ pub fn preview(plugin: &PluginInfo, request: &Request, cancel: &AtomicBool, on_e
         match record {
             Record::Node(node) => {
                 preview.nodes += 1;
-                *preview.labels.entry(node.label.clone()).or_default() += 1;
+                let label = scrub(&node.label, &secrets);
+                *preview.labels.entry(label).or_default() += 1;
                 if preview.sample_nodes.len() < SAMPLES {
-                    preview.sample_nodes.push(node);
+                    preview.sample_nodes.push(scrub_node(node, &secrets));
                 }
             }
             Record::Edge(edge) => {
                 preview.edges += 1;
-                *preview.relationship_types.entry(edge.rel_type.clone()).or_default() += 1;
+                let rel_type = scrub(&edge.rel_type, &secrets);
+                *preview.relationship_types.entry(rel_type).or_default() += 1;
                 if preview.sample_edges.len() < SAMPLES {
-                    preview.sample_edges.push(edge);
+                    preview.sample_edges.push(scrub_edge(edge, &secrets));
                 }
             }
         }
@@ -934,6 +1129,7 @@ pub fn require_approved(plugin: &PluginInfo) -> Result<(), PluginError> {
 }
 
 /// How an `analyze` ended.
+#[derive(Debug)]
 pub(crate) struct AnalysisEnd {
     pub findings: Vec<khonsu_plugin_protocol::FindingRecord>,
     pub subjects: u64,
@@ -949,6 +1145,11 @@ pub(crate) fn run_analyze(
     timeout: std::time::Duration,
     mut on_event: impl FnMut(SyncEvent),
 ) -> Result<AnalysisEnd, PluginError> {
+    enum LoopError {
+        Cancelled,
+        Failed(String),
+    }
+
     let mut line = serde_json::to_vec(request).map_err(std::io::Error::other)?;
     line.push(b'\n');
     let mut child = plugin
@@ -963,11 +1164,11 @@ pub(crate) fn run_analyze(
             message: format!("cannot start {}: {e}", plugin.executable().display()),
         })?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
-    thread::spawn(move || {
+    let stdin_writer = thread::spawn(move || {
         // A plugin that exits without reading is reported by what follows.
         let _ = stdin.write_all(&line);
     });
-    let stderr = drain_stderr(&mut child);
+    let mut stderr = StderrDrain::start(&mut child);
     let stdout = child.stdout.take().expect("stdout is piped");
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<String, ()>>(64);
     thread::spawn(move || {
@@ -986,17 +1187,17 @@ pub(crate) fn run_analyze(
     let result = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
-            break Err(PluginError::Cancelled);
+            break Err(LoopError::Cancelled);
         }
         if started.elapsed() > timeout {
             let _ = child.kill();
-            break Err(failure(plugin, format!("the analysis took more than {} seconds", timeout.as_secs()), &stderr));
+            break Err(LoopError::Failed(format!("the analysis took more than {} seconds", timeout.as_secs())));
         }
         let line = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
             Ok(Ok(line)) => line,
             Ok(Err(())) => {
                 let _ = child.kill();
-                break Err(failure(plugin, format!("a line of output was longer than {MAX_LINE_BYTES} bytes"), &stderr));
+                break Err(LoopError::Failed(format!("a line of output was longer than {MAX_LINE_BYTES} bytes")));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
@@ -1006,11 +1207,11 @@ pub(crate) fn run_analyze(
             Some(Err(err)) => {
                 let _ = child.kill();
                 let shown: String = line.chars().take(200).collect();
-                break Err(failure(plugin, format!("invalid output line: {err}: {shown}"), &stderr));
+                break Err(LoopError::Failed(format!("invalid output line: {err}: {shown}")));
             }
             Some(Ok(Message::Finding(_))) if findings.len() >= MAX_FINDINGS => {
                 let _ = child.kill();
-                break Err(failure(plugin, format!("it sent more than {MAX_FINDINGS} findings"), &stderr));
+                break Err(LoopError::Failed(format!("it sent more than {MAX_FINDINGS} findings")));
             }
             Some(Ok(Message::Finding(finding))) => findings.push(*finding),
             Some(Ok(Message::AnalysisDone { subjects: seen })) => subjects = Some(seen),
@@ -1018,16 +1219,26 @@ pub(crate) fn run_analyze(
             Some(Ok(Message::Log { level, message })) => on_event(SyncEvent::Log { level, message }),
             Some(Ok(Message::Error { message })) => {
                 let _ = child.kill();
-                break Err(failure(plugin, message, &stderr));
+                break Err(LoopError::Failed(message));
             }
             Some(Ok(_)) => {}
         }
     };
+    drop(rx);
     let status = child.wait()?;
-    result?;
+    join_briefly(stdin_writer);
+    let stderr_lines = stderr.finish();
+    match result {
+        Ok(()) => {}
+        Err(LoopError::Cancelled) => return Err(PluginError::Cancelled),
+        Err(LoopError::Failed(message)) => return Err(failure(plugin, message, &stderr_lines)),
+    }
     let Some(subjects) = subjects else {
-        return Err(failure(plugin, format!("plugin exited ({status}) without finishing the analysis"), &stderr));
+        return Err(failure(plugin, format!("plugin exited ({status}) without finishing the analysis"), &stderr_lines));
     };
+    if !status.success() {
+        return Err(failure(plugin, format!("plugin exited ({status}) after finishing the analysis"), &stderr_lines));
+    }
     Ok(AnalysisEnd { findings, subjects })
 }
 
@@ -1064,6 +1275,7 @@ pub fn sync_source_with(
         mode
     };
     let request = request_for(source, mode)?;
+    let existed_before = settings::load_sources().iter().any(|s| s.id == source.id);
     let started = std::time::Instant::now();
     let synced_at = next_sync_stamp(graph, &source.id, util::unix_now() as i64)?;
     let plugin_tag = format!("{}@{}", plugin.id(), describe.version);
@@ -1091,83 +1303,213 @@ pub fn sync_source_with(
         Ok((end, merge, patterns))
     });
 
-    let number = source.last_run().map_or(1, |run| run.number + 1);
-    let run = |status: RunStatus, removals_applied: bool, cursor_advanced: bool, gaps: Vec<String>, message: String| SyncRun {
-        run_id: format!("{}#{number}", source.id),
-        number,
-        mode,
-        started_at: synced_at as u64,
-        ended_at: util::unix_now(),
-        status,
-        plugin: plugin_tag.clone(),
-        received_nodes,
-        received_edges,
-        removals_applied,
-        cursor_advanced,
-        gaps,
-        message,
-    };
-    let mut updated = source.clone();
-    let report = match outcome {
-        Ok((end, merge, patterns)) => {
-            // A partial sync may have missed changes before its cursor, so the
-            // next one starts from the same place.
-            let advanced = end.complete && end.cursor.is_some();
-            if advanced {
-                updated.cursor = end.cursor;
+    // Re-read sources.json under lock and merge only sync state fields so
+    // concurrent edits (or deletion) of the source's config/name are preserved.
+    let sources_path = settings::config_dir().join("sources.json");
+    let (report, _) = crate::store::update(&sources_path, |sources: &mut Vec<Source>| -> Result<Result<SyncReport, PluginError>, std::io::Error> {
+        let existing = sources.iter_mut().find(|s| s.id == source.id);
+        let number = existing
+            .as_deref()
+            .unwrap_or(source)
+            .last_run()
+            .map_or(1, |run| run.number + 1);
+        let make_run = |status: RunStatus, removals_applied: bool, cursor_advanced: bool, gaps: Vec<String>, message: String| SyncRun {
+            run_id: format!("{}#{number}", source.id),
+            number,
+            mode,
+            started_at: synced_at as u64,
+            ended_at: util::unix_now(),
+            status,
+            plugin: plugin_tag.clone(),
+            received_nodes,
+            received_edges,
+            removals_applied,
+            cursor_advanced,
+            gaps,
+            message,
+        };
+        match outcome {
+            Ok((end, merge, patterns)) => {
+                // A partial sync may have missed changes before its cursor, so the
+                // next one starts from the same place.
+                let advanced = end.complete && end.cursor.is_some();
+                let gaps: Vec<String> = end.gaps.iter().map(|gap| scrub(gap, &request.secrets)).collect();
+                let status = if end.complete { RunStatus::Complete } else { RunStatus::Partial };
+                let last_sync = LastSync {
+                    at: synced_at as u64,
+                    ok: end.complete,
+                    nodes: merge.nodes_written,
+                    edges: merge.edges_written,
+                    message: gaps.join("; "),
+                };
+                let this_run = make_run(status, !append && mode == SyncMode::Full && end.complete, advanced, gaps, String::new());
+                if let Some(target) = existing {
+                    if advanced {
+                        target.cursor = end.cursor;
+                    }
+                    let mut all: Vec<EdgePattern> = target.patterns.clone();
+                    all.extend(patterns);
+                    all.sort();
+                    all.dedup();
+                    target.patterns = all;
+                    target.last_sync = Some(last_sync);
+                    target.push_run(this_run.clone());
+                } else if !existed_before {
+                    let mut inserted = source.clone();
+                    if advanced {
+                        inserted.cursor = end.cursor;
+                    }
+                    let mut all: Vec<EdgePattern> = inserted.patterns.clone();
+                    all.extend(patterns);
+                    all.sort();
+                    all.dedup();
+                    inserted.patterns = all;
+                    inserted.last_sync = Some(last_sync);
+                    inserted.push_run(this_run.clone());
+                    sources.push(inserted);
+                }
+                Ok(Ok(SyncReport {
+                    source: source.id.clone(),
+                    mode,
+                    received_nodes,
+                    received_edges,
+                    merge,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    run: this_run,
+                }))
             }
-            let gaps: Vec<String> = end.gaps.iter().map(|gap| scrub(gap, &request.secrets)).collect();
-            let status = if end.complete { RunStatus::Complete } else { RunStatus::Partial };
-            let mut all: Vec<EdgePattern> = updated.patterns.clone();
-            all.extend(patterns);
-            all.sort();
-            all.dedup();
-            updated.patterns = all;
-            updated.last_sync = Some(LastSync {
-                at: synced_at as u64,
-                ok: end.complete,
-                nodes: merge.nodes_written,
-                edges: merge.edges_written,
-                message: gaps.join("; "),
-            });
-            let this_run = run(status, !append && mode == SyncMode::Full && end.complete, advanced, gaps, String::new());
-            updated.push_run(this_run.clone());
-            Ok(SyncReport {
-                source: source.id.clone(),
-                mode,
-                received_nodes,
-                received_edges,
-                merge,
-                elapsed_ms: started.elapsed().as_millis() as u64,
-                run: this_run,
-            })
+            Err(err) => {
+                let message = scrub(&err.to_string(), &request.secrets);
+                let last_sync = LastSync {
+                    at: synced_at as u64,
+                    ok: false,
+                    nodes: 0,
+                    edges: 0,
+                    message: message.clone(),
+                };
+                let status = if matches!(err, PluginError::Cancelled) { RunStatus::Cancelled } else { RunStatus::Failed };
+                let this_run = make_run(status, false, false, Vec::new(), message);
+                if let Some(target) = existing {
+                    target.last_sync = Some(last_sync);
+                    target.push_run(this_run);
+                } else if !existed_before {
+                    let mut inserted = source.clone();
+                    inserted.last_sync = Some(last_sync);
+                    inserted.push_run(this_run);
+                    sources.push(inserted);
+                }
+                Ok(Err(scrub_error(err, &request.secrets)))
+            }
         }
-        Err(err) => {
-            let message = scrub(&err.to_string(), &request.secrets);
-            updated.last_sync = Some(LastSync {
-                at: synced_at as u64,
-                ok: false,
-                nodes: 0,
-                edges: 0,
-                message: message.clone(),
-            });
-            let status = if matches!(err, PluginError::Cancelled) { RunStatus::Cancelled } else { RunStatus::Failed };
-            updated.push_run(run(status, false, false, Vec::new(), message));
-            Err(scrub_error(err, &request.secrets))
-        }
-    };
-    settings::upsert_source(updated)?;
+    })?;
     report
+}
+
+fn collect_secret_tokens(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => {}
+        serde_json::Value::String(s) => {
+            if !s.is_empty() {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Number(n) => {
+            out.push(n.to_string());
+        }
+        serde_json::Value::Array(items) => {
+            if !items.is_empty() {
+                if let Ok(serialized) = serde_json::to_string(value) {
+                    out.push(serialized);
+                }
+            }
+            for item in items {
+                collect_secret_tokens(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if !map.is_empty() {
+                if let Ok(serialized) = serde_json::to_string(value) {
+                    out.push(serialized);
+                }
+            }
+            for item in map.values() {
+                collect_secret_tokens(item, out);
+            }
+        }
+    }
 }
 
 /// `text` with any secret value this source holds masked: what a plugin says
 /// is kept in settings and shown to people.
 fn scrub(text: &str, secrets: &serde_json::Map<String, serde_json::Value>) -> String {
-    secrets
-        .values()
-        .filter_map(serde_json::Value::as_str)
-        .filter(|secret| !secret.is_empty())
-        .fold(text.to_string(), |text, secret| text.replace(secret, "[redacted]"))
+    if secrets.is_empty() {
+        return text.to_string();
+    }
+    let mut tokens = Vec::new();
+    for value in secrets.values() {
+        collect_secret_tokens(value, &mut tokens);
+    }
+    if tokens.is_empty() {
+        return text.to_string();
+    }
+    tokens.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    tokens.dedup();
+    tokens.into_iter().fold(text.to_string(), |acc, secret| acc.replace(&secret, "[redacted]"))
+}
+
+fn scrub_value(value: serde_json::Value, secrets: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
+    if secrets.is_empty() {
+        return value;
+    }
+    match value {
+        serde_json::Value::String(s) => serde_json::Value::String(scrub(&s, secrets)),
+        serde_json::Value::Number(n) => {
+            let raw = n.to_string();
+            let scrubbed = scrub(&raw, secrets);
+            if scrubbed != raw {
+                serde_json::Value::String(scrubbed)
+            } else {
+                serde_json::Value::Number(n)
+            }
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(items.into_iter().map(|v| scrub_value(v, secrets)).collect()),
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (scrub(&k, secrets), scrub_value(v, secrets)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn scrub_node(mut node: NodeRecord, secrets: &serde_json::Map<String, serde_json::Value>) -> NodeRecord {
+    if secrets.is_empty() {
+        return node;
+    }
+    node.id = scrub(&node.id, secrets);
+    node.label = scrub(&node.label, secrets);
+    node.properties = node
+        .properties
+        .into_iter()
+        .map(|(k, v)| (scrub(&k, secrets), scrub_value(v, secrets)))
+        .collect();
+    node
+}
+
+fn scrub_edge(mut edge: EdgeRecord, secrets: &serde_json::Map<String, serde_json::Value>) -> EdgeRecord {
+    if secrets.is_empty() {
+        return edge;
+    }
+    edge.id = scrub(&edge.id, secrets);
+    edge.source = scrub(&edge.source, secrets);
+    edge.target = scrub(&edge.target, secrets);
+    edge.rel_type = scrub(&edge.rel_type, secrets);
+    edge.properties = edge
+        .properties
+        .into_iter()
+        .map(|(k, v)| (scrub(&k, secrets), scrub_value(v, secrets)))
+        .collect();
+    edge
 }
 
 fn scrub_event(event: SyncEvent, secrets: &serde_json::Map<String, serde_json::Value>) -> SyncEvent {
@@ -1189,6 +1531,9 @@ fn scrub_error(error: PluginError, secrets: &serde_json::Map<String, serde_json:
         other => other,
     }
 }
+
+#[cfg(test)]
+pub(crate) static CONFIG_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -1332,5 +1677,317 @@ mod tests {
     fn an_entry_with_a_folder_stays_inside_the_plugin_folder() {
         let exe = plugin_with_entry("bin/cargo").executable();
         assert!(exe.starts_with("no-such-plugin-dir"), "{}", exe.display());
+    }
+
+    #[test]
+    fn unique_temp_names_never_collide() {
+        let a = unique_temp_name(".install", "");
+        let b = unique_temp_name(".install", "");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn non_string_secrets_and_preview_records_are_scrubbed() {
+        let secrets = serde_json::json!({
+            "pin": 987654,
+            "nested": {"token": "tok_secret_99", "codes": [424242, "alpha_secret"]},
+            "flag": true,
+            "empty": "",
+            "none": null,
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(
+            scrub("pin=987654 tok=tok_secret_99 code=424242 alpha_secret true null", &secrets),
+            "pin=[redacted] tok=[redacted] code=[redacted] [redacted] true null"
+        );
+        let node = NodeRecord {
+            id: "node:tok_secret_99".into(),
+            label: "SecretLabel".into(),
+            properties: serde_json::json!({
+                "pin": 987654,
+                "note": "contains alpha_secret",
+                "count": 7,
+                "nested": ["tok_secret_99", 424242],
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        let scrubbed_node = scrub_node(node, &secrets);
+        assert_eq!(scrubbed_node.id, "node:[redacted]");
+        assert_eq!(scrubbed_node.properties["pin"], "[redacted]");
+        assert_eq!(scrubbed_node.properties["note"], "contains [redacted]");
+        assert_eq!(scrubbed_node.properties["count"], 7);
+        assert_eq!(scrubbed_node.properties["nested"], serde_json::json!(["[redacted]", "[redacted]"]));
+
+        let edge = EdgeRecord {
+            id: "e:424242".into(),
+            source: "tok_secret_99".into(),
+            target: "safe".into(),
+            rel_type: "USES".into(),
+            properties: serde_json::json!({"raw": "pin 987654"}).as_object().unwrap().clone(),
+        };
+        let scrubbed_edge = scrub_edge(edge, &secrets);
+        assert_eq!(scrubbed_edge.id, "e:[redacted]");
+        assert_eq!(scrubbed_edge.source, "[redacted]");
+        assert_eq!(scrubbed_edge.properties["raw"], "pin [redacted]");
+    }
+
+    #[test]
+    fn install_validates_script_entry_and_uninstall_cleans_approval() {
+        let _guard = CONFIG_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev_cfg = std::env::var_os("KHONSU_CONFIG_DIR");
+        std::env::set_var("KHONSU_CONFIG_DIR", dir.path().join("config"));
+
+        // Missing script when entry[0] is on PATH is refused.
+        let bad_src = dir.path().join("bad-plugin");
+        fs::create_dir_all(&bad_src).unwrap();
+        fs::write(
+            bad_src.join(MANIFEST_FILE),
+            r#"{"id":"scripted","name":"Scripted","version":"0.1.0","protocol":1,"entry":["cargo","missing.py"]}"#,
+        )
+        .unwrap();
+        let err = install(&bad_src).unwrap_err();
+        assert!(err.to_string().contains("missing.py"), "{err}");
+
+        // Valid script installs, approves, and uninstall removes approval record too.
+        let good_src = dir.path().join("good-plugin");
+        fs::create_dir_all(&good_src).unwrap();
+        fs::write(
+            good_src.join(MANIFEST_FILE),
+            r#"{"id":"scripted","name":"Scripted","version":"0.1.0","protocol":1,"entry":["cargo","plugin.py"]}"#,
+        )
+        .unwrap();
+        fs::write(good_src.join("plugin.py"), "print()").unwrap();
+        let installed = install(&good_src).unwrap();
+        approve(&installed).unwrap();
+        assert!(settings::load_approvals().iter().any(|a| a.plugin == "scripted"));
+
+        // Reinstall with broken script fails and leaves the installed version intact.
+        assert!(install(&bad_src).is_err());
+        assert_eq!(find("scripted").unwrap().manifest.version, "0.1.0");
+        assert!(find("scripted").unwrap().dir.join("plugin.py").is_file());
+
+        uninstall("scripted").unwrap();
+        assert!(!settings::load_approvals().iter().any(|a| a.plugin == "scripted"));
+
+        match prev_cfg {
+            Some(v) => std::env::set_var("KHONSU_CONFIG_DIR", v),
+            None => std::env::remove_var("KHONSU_CONFIG_DIR"),
+        }
+    }
+
+    #[test]
+    fn nonzero_exit_fails_describe_sync_analyze_and_test_timeout_scrubs_secrets() {
+        let _guard = CONFIG_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev_cfg = std::env::var_os("KHONSU_CONFIG_DIR");
+        std::env::set_var("KHONSU_CONFIG_DIR", dir.path().join("config"));
+
+        let plugin_dir = dir.path().join("crash-plugin");
+        fs::create_dir_all(&plugin_dir).unwrap();
+
+        #[cfg(windows)]
+        let (script_name, script_body) = (
+            "run.cmd",
+            concat!(
+                "@echo off\r\n",
+                "if \"%1\"==\"describe\" (\r\n",
+                "  echo {\"type\":\"describe\",\"name\":\"Crash\",\"version\":\"0.1.0\"}\r\n",
+                "  echo stderr-from-describe 1>&2\r\n",
+                "  exit /b 7\r\n",
+                ")\r\n",
+                "if \"%1\"==\"sync\" (\r\n",
+                "  echo {\"type\":\"done\",\"nodes\":0,\"edges\":0}\r\n",
+                "  echo stderr-from-sync 1>&2\r\n",
+                "  exit /b 9\r\n",
+                ")\r\n",
+                "if \"%1\"==\"analyze\" (\r\n",
+                "  echo {\"type\":\"analysis_done\",\"subjects\":0}\r\n",
+                "  echo stderr-from-analyze 1>&2\r\n",
+                "  exit /b 11\r\n",
+                ")\r\n",
+                "if \"%1\"==\"test\" (\r\n",
+                "  echo leaked super_secret_tok 1>&2\r\n",
+                "  ping -n 5 127.0.0.1 >nul\r\n",
+                "  exit /b 0\r\n",
+                ")\r\n",
+            ),
+        );
+        #[cfg(not(windows))]
+        let (script_name, script_body) = (
+            "run.sh",
+            concat!(
+                "#!/bin/sh\n",
+                "case \"$1\" in\n",
+                "  describe) echo '{\"type\":\"describe\",\"name\":\"Crash\",\"version\":\"0.1.0\"}'; echo stderr-from-describe >&2; exit 7 ;;\n",
+                "  sync) echo '{\"type\":\"done\",\"nodes\":0,\"edges\":0}'; echo stderr-from-sync >&2; exit 9 ;;\n",
+                "  analyze) echo '{\"type\":\"analysis_done\",\"subjects\":0}'; echo stderr-from-analyze >&2; exit 11 ;;\n",
+                "  test) echo 'leaked super_secret_tok' >&2; sleep 5; exit 0 ;;\n",
+                "esac\n",
+            ),
+        );
+
+        let script_path = plugin_dir.join(script_name);
+        fs::write(&script_path, script_body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let info = PluginInfo {
+            manifest: Manifest {
+                id: "crash".into(),
+                name: "Crash".into(),
+                version: "0.1.0".into(),
+                protocol: PROTOCOL_VERSION,
+                entry: vec![script_name.into()],
+                description: String::new(),
+                permissions: Permissions::default(),
+            },
+            dir: plugin_dir.clone(),
+            builtin: true,
+        };
+
+        let desc_err = describe_within(&info, std::time::Duration::from_secs(5)).unwrap_err().to_string();
+        assert!(desc_err.contains("describe exited"), "{desc_err}");
+        assert!(desc_err.contains("stderr-from-describe"), "{desc_err}");
+
+        let cancel = AtomicBool::new(false);
+        let req = Request {
+            protocol: PROTOCOL_VERSION,
+            secrets: serde_json::json!({"api_key": "super_secret_tok"}).as_object().unwrap().clone(),
+            ..Request::default()
+        };
+        let sync_err = run_sync(&info, &req, &cancel, |_| {}, |_| Ok(())).unwrap_err().to_string();
+        assert!(sync_err.contains("after reporting done"), "{sync_err}");
+        assert!(sync_err.contains("stderr-from-sync"), "{sync_err}");
+
+        let analyze_req = khonsu_plugin_protocol::AnalyzeRequest {
+            protocol: PROTOCOL_VERSION,
+            analysis: "demo".into(),
+            ..Default::default()
+        };
+        let analyze_err = run_analyze(&info, &analyze_req, &cancel, std::time::Duration::from_secs(5), |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(analyze_err.contains("after finishing the analysis"), "{analyze_err}");
+        assert!(analyze_err.contains("stderr-from-analyze"), "{analyze_err}");
+
+        let test_err = test_within(&info, &req, std::time::Duration::from_millis(300)).unwrap_err().to_string();
+        assert!(test_err.contains("test took more than"), "{test_err}");
+        assert!(!test_err.contains("super_secret_tok"), "secret leaked on timeout: {test_err}");
+
+        match prev_cfg {
+            Some(v) => std::env::set_var("KHONSU_CONFIG_DIR", v),
+            None => std::env::remove_var("KHONSU_CONFIG_DIR"),
+        }
+    }
+
+    #[test]
+    fn sync_source_preserves_concurrent_edits_and_preview_scrubs_samples() {
+        let _guard = CONFIG_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let prev_cfg = std::env::var_os("KHONSU_CONFIG_DIR");
+        let cfg = dir.path().join("config");
+        std::env::set_var("KHONSU_CONFIG_DIR", &cfg);
+
+        let plugin_src = dir.path().join("emit-plugin");
+        fs::create_dir_all(&plugin_src).unwrap();
+        #[cfg(windows)]
+        let (script_name, script_body) = (
+            "emit.cmd",
+            concat!(
+                "@echo off\r\n",
+                "if \"%1\"==\"describe\" (\r\n",
+                "  echo {\"type\":\"describe\",\"name\":\"Emit\",\"version\":\"0.1.0\"}\r\n",
+                "  exit /b 0\r\n",
+                ")\r\n",
+                "if \"%1\"==\"sync\" (\r\n",
+                "  echo {\"type\":\"node\",\"id\":\"n-tok99\",\"label\":\"Item\",\"properties\":{\"note\":\"has tok99\"}}\r\n",
+                "  echo {\"type\":\"edge\",\"id\":\"e-tok99\",\"source\":\"n-tok99\",\"target\":\"n-tok99\",\"rel_type\":\"SELF\",\"properties\":{\"raw\":\"tok99\"}}\r\n",
+                "  echo {\"type\":\"done\",\"nodes\":1,\"edges\":1}\r\n",
+                "  exit /b 0\r\n",
+                ")\r\n",
+            ),
+        );
+        #[cfg(not(windows))]
+        let (script_name, script_body) = (
+            "emit.sh",
+            concat!(
+                "#!/bin/sh\n",
+                "case \"$1\" in\n",
+                "  describe) echo '{\"type\":\"describe\",\"name\":\"Emit\",\"version\":\"0.1.0\"}' ;;\n",
+                "  sync)\n",
+                "    echo '{\"type\":\"node\",\"id\":\"n-tok99\",\"label\":\"Item\",\"properties\":{\"note\":\"has tok99\"}}'\n",
+                "    echo '{\"type\":\"edge\",\"id\":\"e-tok99\",\"source\":\"n-tok99\",\"target\":\"n-tok99\",\"rel_type\":\"SELF\",\"properties\":{\"raw\":\"tok99\"}}'\n",
+                "    echo '{\"type\":\"done\",\"nodes\":1,\"edges\":1}'\n",
+                "    ;;\n",
+                "esac\n",
+            ),
+        );
+        fs::write(
+            plugin_src.join(MANIFEST_FILE),
+            format!(r#"{{"id":"emit","name":"Emit","version":"0.1.0","protocol":1,"entry":["{script_name}"]}}"#),
+        )
+        .unwrap();
+        let script_path = plugin_src.join(script_name);
+        fs::write(&script_path, script_body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let installed = install(&plugin_src).unwrap();
+        approve(&installed).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let req = Request {
+            protocol: PROTOCOL_VERSION,
+            secrets: serde_json::json!({"api_key": "tok99"}).as_object().unwrap().clone(),
+            ..Request::default()
+        };
+        let prev = preview(&installed, &req, &cancel, |_| {}).unwrap();
+        assert_eq!(prev.sample_nodes[0].id, "n-[redacted]");
+        assert_eq!(prev.sample_nodes[0].properties["note"], "has [redacted]");
+        assert_eq!(prev.sample_edges[0].id, "e-[redacted]");
+        assert_eq!(prev.sample_edges[0].properties["raw"], "[redacted]");
+
+        // Sync merges only sync state fields without clobbering concurrent user edits.
+        let db = dir.path().join("graph");
+        let mut graph = Graph::create(&db, "test").unwrap();
+        let initial = Source {
+            id: "s-emit".into(),
+            name: "Original Name".into(),
+            plugin: "emit".into(),
+            graph: db.clone(),
+            config: serde_json::json!({"k": "old"}).as_object().unwrap().clone(),
+            secret_keys: Vec::new(),
+            cursor: None,
+            patterns: Vec::new(),
+            last_sync: None,
+            runs: Vec::new(),
+        };
+        settings::upsert_source(initial.clone()).unwrap();
+        // Simulate a concurrent user edit to name/config before sync finishes.
+        let mut edited = initial.clone();
+        edited.name = "Renamed By User".into();
+        edited.config.insert("k".into(), serde_json::json!("new"));
+        settings::upsert_source(edited).unwrap();
+
+        sync_source(&mut graph, &initial, SyncMode::Full, &cancel, |_| {}).unwrap();
+        let saved = settings::load_sources().into_iter().find(|s| s.id == "s-emit").unwrap();
+        assert_eq!(saved.name, "Renamed By User");
+        assert_eq!(saved.config["k"], "new");
+        assert!(saved.last_sync.as_ref().unwrap().ok);
+        assert_eq!(saved.runs.len(), 1);
+
+        match prev_cfg {
+            Some(v) => std::env::set_var("KHONSU_CONFIG_DIR", v),
+            None => std::env::remove_var("KHONSU_CONFIG_DIR"),
+        }
     }
 }

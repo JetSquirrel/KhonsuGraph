@@ -122,6 +122,11 @@ pub(crate) fn load(graph: &mut Graph) -> Result<GraphSchema, QueryError> {
             patterns: e.patterns.into_iter().collect(),
         })
         .collect();
+    // Keep top-level totals aligned with exact counts after dropping 0-count
+    // entries rather than leaving lagging system.graph_statistics values.
+    schema.node_count = exact_count(graph, "MATCH (n) RETURN count(n) AS c")
+        .unwrap_or_else(|| schema.labels.iter().map(|l| l.count).sum());
+    schema.relationship_count = schema.relationship_types.iter().map(|t| t.count).sum();
     schema.tables = load_tables(graph)?;
     Ok(schema)
 }
@@ -140,6 +145,11 @@ fn load_tables(graph: &mut Graph) -> Result<Vec<TableInfo>, QueryError> {
         let (Some(table), Some(column)) = (text(&row, "table_name"), text(&row, "column_name")) else {
             continue;
         };
+        if let Some(schema) = text(&row, "table_schema") {
+            if schema != "public" {
+                continue;
+            }
+        }
         if let Some(columns) = tables.get_mut(&table) {
             columns.push((int(&row, "ordinal_position").unwrap_or(0) as i64, column));
         }

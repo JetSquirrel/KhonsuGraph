@@ -29,10 +29,11 @@ use gpui_kit::{Context, HighlightStyle, SharedString, Window};
 pub const LANGUAGE: &str = "dash";
 
 /// The plot types, coloured as constants: they are the language's own words.
-use super::model::PLOT_TYPES;
+use super::model::{is_legacy_plot_type, PLOT_TYPES};
 
 /// What the scanner found: `.dash` tokens by highlight name, and the byte
-/// ranges of heredoc bodies, which are SQL.
+/// ranges of `sql = <<...` heredoc bodies (leaving `cypher` and `text`
+/// heredocs un-parsed by the SQL grammar).
 #[derive(Debug, Default, PartialEq)]
 struct Scan {
     runs: Vec<(Range<usize>, &'static str)>,
@@ -67,6 +68,7 @@ fn scan(source: &str) -> Scan {
     let bytes = source.as_bytes();
     let mut scan = Scan::default();
     let mut depth = 0usize;
+    let mut current_attr: Option<&str> = None;
     let mut ix = 0;
     while ix < bytes.len() {
         let b = bytes[ix];
@@ -96,9 +98,12 @@ fn scan(source: &str) -> Scan {
                 }
                 let end = end.min(bytes.len());
                 scan.runs.push((ix..end, "string"));
+                current_attr = None;
                 ix = end;
             }
             b'<' if bytes.get(ix + 1) == Some(&b'<') => {
+                let is_sql_heredoc = current_attr == Some("sql");
+                current_attr = None;
                 let mut end = ix + 2;
                 while end < bytes.len() && is_ident(bytes[end]) {
                     end += 1;
@@ -128,7 +133,7 @@ fn scan(source: &str) -> Scan {
                 }
                 match closed {
                     Some((closing_line, delimiter_start)) => {
-                        if closing_line > body_start {
+                        if is_sql_heredoc && closing_line > body_start {
                             scan.sql.push(body_start..closing_line);
                         }
                         let delimiter_end = delimiter_start + delimiter.len();
@@ -137,7 +142,7 @@ fn scan(source: &str) -> Scan {
                         ix = delimiter_end;
                     }
                     None => {
-                        if bytes.len() > body_start {
+                        if is_sql_heredoc && bytes.len() > body_start {
                             scan.sql.push(body_start..bytes.len());
                         }
                         ix = bytes.len();
@@ -146,10 +151,12 @@ fn scan(source: &str) -> Scan {
             }
             b'{' => {
                 depth += 1;
+                current_attr = None;
                 ix += 1;
             }
             b'}' => {
                 depth = depth.saturating_sub(1);
+                current_attr = None;
                 ix += 1;
             }
             b'-' | b'0'..=b'9'
@@ -161,6 +168,7 @@ fn scan(source: &str) -> Scan {
                     end += 1;
                 }
                 scan.runs.push((ix..end, "number"));
+                current_attr = None;
                 ix = end;
             }
             _ if is_ident_start(b) => {
@@ -172,15 +180,19 @@ fn scan(source: &str) -> Scan {
                 let next = next_on_line(bytes, end);
                 let name = if depth == 0 && next == Some(b'"') {
                     // `query "name" {` — a block's type.
+                    current_attr = None;
                     "keyword"
                 } else if next == Some(b'=') {
+                    current_attr = Some(word);
                     "property"
                 } else if matches!(word, "true" | "false") {
+                    current_attr = None;
                     "boolean"
                 } else if bytes.get(end) == Some(&b'.')
                     && bytes.get(end + 1).is_some_and(|&b| is_ident_start(b))
                 {
                     // `query.latency`: the block type, then the block's name.
+                    current_attr = None;
                     let mut tail_end = end + 2;
                     while tail_end < bytes.len() && is_ident(bytes[tail_end]) {
                         tail_end += 1;
@@ -189,10 +201,12 @@ fn scan(source: &str) -> Scan {
                     scan.runs.push((end + 1..tail_end, "variable.special"));
                     ix = tail_end;
                     continue;
-                } else if PLOT_TYPES.contains(&word) {
+                } else if PLOT_TYPES.contains(&word) || is_legacy_plot_type(word) {
+                    current_attr = None;
                     "constant"
                 } else {
                     // A bare column name, like `x = day`.
+                    current_attr = None;
                     "variable.special"
                 };
                 scan.runs.push((ix..end, name));
@@ -397,6 +411,27 @@ mod tests {
             .map(|(range, _)| &source[range.clone()])
             .collect();
         assert_eq!(marks, vec!["<<SQL", "SQL"]);
+    }
+
+    #[test]
+    fn cypher_and_text_heredocs_are_not_highlighted_as_sql() {
+        let source = concat!(
+            "query \"g\" {\n  cypher = <<CYPHER\n    MATCH (n) RETURN n\n  CYPHER\n}\n",
+            "plot \"intro\" {\n  type = \"text\"\n  text = <<TEXT\n    SELECT a node\n  TEXT\n}\n",
+        );
+        let found = scan(source);
+        assert!(
+            found.sql.is_empty(),
+            "cypher/text heredocs must not be parsed as SQL: {:?}",
+            found.sql
+        );
+        let marks: Vec<_> = found
+            .runs
+            .iter()
+            .filter(|(_, name)| *name == "string.special")
+            .map(|(range, _)| &source[range.clone()])
+            .collect();
+        assert_eq!(marks, vec!["<<CYPHER", "CYPHER", "<<TEXT", "TEXT"]);
     }
 
     #[test]

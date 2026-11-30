@@ -25,7 +25,7 @@ impl Workspace {
                     }
                     WorkspaceTab::Dashboard(tab) => {
                         let host = tab.host.read(cx);
-                        (AssetIcon::ChartNoAxesColumn, tab.title.to_string(), host.is_dirty(cx) || host.has_presence())
+                        (AssetIcon::ChartNoAxesColumn, tab.title.to_string(), host.is_dirty(cx))
                     }
                 };
                 Tab::new()

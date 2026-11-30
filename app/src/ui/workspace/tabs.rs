@@ -45,7 +45,7 @@ impl Workspace {
         let subscription = cx.subscribe_in(&editor, window, |this, editor, event, window, cx| {
             match event {
                 InputEvent::Change => {
-                    this.remember_tabs(cx);
+                    this.schedule_remember_tabs(window, cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary: true, .. } => {
@@ -55,7 +55,6 @@ impl Workspace {
                 _ => {}
             }
         });
-        self._subscriptions.push(subscription);
         let results = cx.new(|cx| ResultsPanel::new(self.state.clone(), window, cx));
         QueryTab {
             id,
@@ -63,6 +62,7 @@ impl Workspace {
             language,
             editor,
             results,
+            _subscription: subscription,
         }
     }
 
@@ -85,6 +85,7 @@ impl Workspace {
                 window.push_notification(trf("workspace.tabs_kept", &[&name, &kept.to_string()]), cx);
             }
         }
+        self.save_tabs_task = None;
         self.tabs.clear();
         self.active = 0;
         self.tabs_graph = next;
@@ -92,9 +93,7 @@ impl Workspace {
             cx.notify();
             return;
         };
-        let saved: Vec<SavedTab> = crate::prefs::get(&tabs_key(&graph.path))
-            .ok()
-            .flatten()
+        let saved: Vec<SavedTab> = khonsu_core::settings::Settings::get_value(&tabs_key(&graph.path))
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
         // Nothing to come back to: start from what's in the graph.
@@ -127,10 +126,23 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn remember_tabs(&self, cx: &App) {
-        let Some(graph) = self.tabs_graph.as_ref() else {
-            return;
-        };
+    /// Debounce persisting tabs after editor keystrokes so `settings.json` is
+    /// not locked and rewritten on every character typed.
+    pub(super) fn schedule_remember_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_tabs_task = Some(cx.spawn_in(window, async move |this, cx| {
+            smol::Timer::after(std::time::Duration::from_millis(500)).await;
+            let payload = this
+                .update(cx, |this, cx| this.snapshot_tabs_payload(cx))
+                .ok()
+                .flatten();
+            if let Some((key, json)) = payload {
+                let _ = smol::unblock(move || khonsu_core::settings::Settings::set_value(&key, &json)).await;
+            }
+        }));
+    }
+
+    fn snapshot_tabs_payload(&self, cx: &App) -> Option<(String, String)> {
+        let graph = self.tabs_graph.as_ref()?;
         let saved: Vec<SavedTab> = self
             .tabs
             .iter()
@@ -147,8 +159,13 @@ impl Workspace {
                 },
             })
             .collect();
-        if let Ok(json) = serde_json::to_string(&saved) {
-            let _ = crate::prefs::set(&tabs_key(graph), &json);
+        serde_json::to_string(&saved).ok().map(|json| (tabs_key(graph), json))
+    }
+
+    pub(super) fn remember_tabs(&mut self, cx: &App) {
+        self.save_tabs_task = None;
+        if let Some((key, json)) = self.snapshot_tabs_payload(cx) {
+            let _ = khonsu_core::settings::Settings::set_value(&key, &json);
         }
     }
 

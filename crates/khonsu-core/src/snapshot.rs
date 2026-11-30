@@ -138,11 +138,11 @@ impl Graph {
             ));
         }
         let data = self.read_all_records()?;
-        Ok(from_records(&data, fingerprint, sources))
+        Ok(from_records(&data, fingerprint, self.path(), sources))
     }
 }
 
-fn from_records(data: &GraphData, fingerprint: Fingerprint, sources: &[Source]) -> Snapshot {
+fn from_records(data: &GraphData, fingerprint: Fingerprint, graph_path: &Path, sources: &[Source]) -> Snapshot {
     let text = |properties: &Map<String, Json>, key: &str| properties.get(key).and_then(Json::as_str).filter(|value| !value.is_empty()).map(String::from);
     let stable: BTreeMap<i64, String> = data.nodes.iter().filter_map(|node| Some((node.id, text(&node.properties, ID_PROPERTY)?))).collect();
 
@@ -188,16 +188,21 @@ fn from_records(data: &GraphData, fingerprint: Fingerprint, sources: &[Source]) 
     }
     relationships.sort_by(|a, b| a.id.cmp(&b.id));
 
-    let states = fingerprint
-        .sources
+    let here = crate::engine::normalize_path(graph_path);
+    let of_this_graph = sources
         .iter()
+        .filter(|source| crate::engine::normalize_path(&source.graph) == here)
+        .map(|source| source.id.clone());
+    let named: BTreeSet<String> = fingerprint.sources.iter().cloned().chain(of_this_graph).collect();
+    let states = named
+        .into_iter()
         .map(|source| {
-            let run = sources.iter().find(|configured| configured.id == *source).and_then(Source::last_run);
+            let run = sources.iter().find(|configured| configured.id == source).and_then(Source::last_run);
             let state = SourceState {
-                coverage: evidence::coverage_of(source, sources),
+                coverage: evidence::coverage_of(&source, sources),
                 plugin: run.map(|run| run.plugin.clone()).into(),
             };
-            (source.clone(), state)
+            (source, state)
         })
         .collect();
     let digest = fingerprint.hash.clone().unwrap_or_else(|| content_hash(data).0);
@@ -461,18 +466,22 @@ mod tests {
         vec![serde_json::from_value(json!({"id": "shop", "name": "shop", "plugin": "aws", "graph": "g", "runs": runs})).unwrap()]
     }
 
-    fn snap(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>, status: Option<RunStatus>, at: u64) -> Snapshot {
+    fn snap_with_sources(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>, sources: &[Source], at: u64) -> Snapshot {
         let data = GraphData { nodes, edges };
-        let (hash, sources) = content_hash(&data);
+        let (hash, seen_sources) = content_hash(&data);
         let fingerprint = Fingerprint {
             nodes: data.nodes.len() as u64,
             relationships: data.edges.len() as u64,
             hash: Some(hash),
-            sources,
+            sources: seen_sources,
         };
-        let mut snapshot = from_records(&data, fingerprint, &source_with(status));
+        let mut snapshot = from_records(&data, fingerprint, Path::new("g"), sources);
         snapshot.captured_at = at;
         snapshot
+    }
+
+    fn snap(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>, status: Option<RunStatus>, at: u64) -> Snapshot {
+        snap_with_sources(nodes, edges, &source_with(status), at)
     }
 
     fn before() -> Snapshot {
@@ -541,11 +550,21 @@ mod tests {
 
     #[test]
     fn a_source_gone_from_the_later_snapshot_confirms_nothing() {
-        let empty = snap(vec![], vec![], None, 200);
+        let empty = snap_with_sources(vec![], vec![], &[], 200);
         let result = diff(&before(), &empty, DEFAULT_MAX_CHANGES);
         assert!(result.nodes.removed.is_empty());
         assert_eq!(result.node_counts.not_seen, 3);
         assert!(result.warnings.iter().any(|text| text.contains("no records")), "{:?}", result.warnings);
+    }
+
+    #[test]
+    fn a_complete_full_sync_that_deletes_all_records_confirms_removal() {
+        let empty = snap(vec![], vec![], Some(RunStatus::Complete), 200);
+        assert!(empty.confirms_removal(Some("shop")));
+        let result = diff(&before(), &empty, DEFAULT_MAX_CHANGES);
+        assert_eq!(result.node_counts.removed, 3);
+        assert_eq!(result.node_counts.not_seen, 0);
+        assert_eq!(result.relationship_counts.removed, 2);
     }
 
     #[test]

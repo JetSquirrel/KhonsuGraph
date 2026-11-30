@@ -3,15 +3,11 @@
 //!
 //! It holds the template as it ran, the parameters, what the graph held (its
 //! fingerprint and each source's last sync), every step with its caps and
-//! errors, the findings, the records they rest on, and what was missing. People
-//! and agents then add to it: a hypothesis, a conclusion, a review of a finding.
-//! Each addition is an entry in `actions`, in order.
+//! errors, the findings, the records they rest on, and what was missing.
 //!
-//! Four things are kept apart, because a report that blurs them cannot be
-//! checked: what a source reported (`run.evidence`, and findings of class
-//! `observation`), what was worked out from that (findings of class `derived`),
-//! what someone suspects (`notes` of kind `hypothesis`), and what a person
-//! decided (`reviews`, and notes of kind `conclusion`).
+//! Observations (`run.evidence`, and findings of class `observation`) and
+//! derived findings (findings of class `derived`) are kept apart so a reviewer
+//! can trace every claim back to the underlying records.
 //!
 //! The file holds no source configuration or credentials. Records have their
 //! secrets masked as in evidence, and free text has key material masked.
@@ -29,84 +25,13 @@ use crate::template::{Class, Finding, Run, RunError, StepStatus, Template};
 use crate::util::{format_rfc3339, sha256_hex, unix_now};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 pub const FORMAT: &str = "khonsu-report";
 pub const VERSION: u32 = 1;
-
-/// One thing that was done, in the order it was done.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Action {
-    pub seq: u32,
-    /// Unix seconds.
-    pub at: u64,
-    /// Who did it: the program for a run, a name for a note or review.
-    pub actor: String,
-    /// `run`, `step`, `note` or `review`.
-    pub action: String,
-    /// The template, step, note or finding it was about.
-    pub id: String,
-    /// `ok`, `failed`, `cancelled`, or what a note or review said it was.
-    pub outcome: String,
-    /// The caps a step ran under.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub caps: Map<String, Json>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoteKind {
-    /// Something suspected and not shown.
-    Hypothesis,
-    /// What a person decided.
-    Conclusion,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Note {
-    pub note_id: String,
-    pub kind: NoteKind,
-    pub text: String,
-    pub by: String,
-    pub at: u64,
-    /// The finding it is about, when it is about one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finding: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewState {
-    Confirmed,
-    Rejected,
-    /// Not enough to decide either way.
-    NeedsMore,
-}
-
-impl ReviewState {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Confirmed => "confirmed",
-            Self::Rejected => "rejected",
-            Self::NeedsMore => "needs more",
-        }
-    }
-}
-
-/// What a person decided about one finding.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Review {
-    pub state: ReviewState,
-    pub by: String,
-    pub at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
 
 /// A snapshot of the graph taken with the run, for saying later what changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,12 +55,14 @@ pub struct Report {
     pub run: Run,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotPin>,
-    pub actions: Vec<Action>,
-    #[serde(default)]
-    pub notes: Vec<Note>,
-    /// Reviews by finding ID.
-    #[serde(default)]
-    pub reviews: BTreeMap<String, Review>,
+    // Earlier version 1 reports included these fields in their digest. Keep
+    // them in place when reading an existing report, and omit them on new runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    actions: Option<Vec<Json>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<Vec<Json>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviews: Option<Map<String, Json>>,
     /// SHA-256 of the file's contents with this field empty.
     pub digest: String,
 }
@@ -186,40 +113,6 @@ pub struct Replay {
 impl Report {
     /// A report of `run`, which `template` produced.
     pub fn new(template: &Template, run: Run, created_by: &str, snapshot: Option<SnapshotPin>) -> Self {
-        let mut actions = vec![Action {
-            seq: 1,
-            at: run.steps.first().map_or_else(unix_now, |step| step.started_at),
-            actor: created_by.to_string(),
-            action: "run".into(),
-            id: template.id.clone(),
-            outcome: if run.cancelled {
-                "cancelled"
-            } else if run.failed.is_empty() {
-                "ok"
-            } else {
-                "failed"
-            }
-            .into(),
-            caps: Map::from_iter([("max_findings".to_string(), json!(run.max_findings))]),
-            error: None,
-        }];
-        for step in &run.steps {
-            actions.push(Action {
-                seq: actions.len() as u32 + 1,
-                at: step.started_at,
-                actor: created_by.to_string(),
-                action: "step".into(),
-                id: step.id.clone(),
-                outcome: match step.status {
-                    StepStatus::Ok => "ok",
-                    StepStatus::Failed => "failed",
-                    StepStatus::Cancelled => "cancelled",
-                }
-                .into(),
-                caps: step.caps.clone(),
-                error: step.error.as_ref().map(|error| format!("{}: {}", error.kind, error.message)),
-            });
-        }
         let mut report = Report {
             format: FORMAT.into(),
             version: VERSION,
@@ -229,9 +122,9 @@ impl Report {
             template: template.clone(),
             run,
             snapshot,
-            actions,
-            notes: Vec::new(),
-            reviews: BTreeMap::new(),
+            actions: None,
+            notes: None,
+            reviews: None,
             digest: String::new(),
         };
         report.digest = report.digest_now();
@@ -291,10 +184,6 @@ impl Report {
                 problems.push(format!("Finding {} cites {lost} records that are not in the file.", finding.finding_id));
             }
         }
-        let known = self.run.finding_ids();
-        for id in self.reviews.keys().filter(|id| !known.contains(id.as_str())) {
-            problems.push(format!("A review is about {id}, which is not a finding in the file."));
-        }
         Verification { ok: problems.is_empty(), digest, result_id: result, problems }
     }
 
@@ -303,52 +192,6 @@ impl Report {
             kind: "not_found",
             message: format!("the report has no finding {id:?}"),
         })
-    }
-
-    fn act(&mut self, actor: &str, action: &str, id: &str, outcome: &str) -> u64 {
-        // Never before the entry it follows, whatever the clock says.
-        let at = unix_now().max(self.actions.last().map_or(0, |last| last.at));
-        self.actions.push(Action {
-            seq: self.actions.last().map_or(0, |last| last.seq) + 1,
-            at,
-            actor: actor.to_string(),
-            action: action.to_string(),
-            id: id.to_string(),
-            outcome: outcome.to_string(),
-            caps: Map::new(),
-            error: None,
-        });
-        at
-    }
-
-    /// Records what a person decided about a finding. A later review of the
-    /// same finding replaces it, and both stay in `actions`.
-    pub fn review(&mut self, finding: &str, state: ReviewState, by: &str, note: Option<&str>) -> Result<(), FileError> {
-        self.finding(finding)?;
-        let by = named(by)?;
-        let at = self.act(&by, "review", finding, state.word());
-        self.reviews.insert(finding.to_string(), Review { state, by, at, note: note.map(evidence::scrub).filter(|note| !note.trim().is_empty()) });
-        Ok(())
-    }
-
-    /// Adds a hypothesis or a conclusion, about one finding or the whole report.
-    pub fn note(&mut self, kind: NoteKind, text: &str, by: &str, finding: Option<&str>) -> Result<String, FileError> {
-        if let Some(finding) = finding {
-            self.finding(finding)?;
-        }
-        let text = evidence::scrub(text.trim());
-        if text.is_empty() {
-            return Err(FileError { kind: "invalid", message: "a note needs some text".into() });
-        }
-        let by = named(by)?;
-        let note_id = format!("note:{}", self.notes.len() + 1);
-        let word = match kind {
-            NoteKind::Hypothesis => "hypothesis",
-            NoteKind::Conclusion => "conclusion",
-        };
-        let at = self.act(&by, "note", &note_id, word);
-        self.notes.push(Note { note_id: note_id.clone(), kind, text, by, at, finding: finding.map(String::from) });
-        Ok(note_id)
     }
 
     /// What to save so the window can show a finding's path: `khonsu open` takes
@@ -401,31 +244,6 @@ impl Report {
             run,
         })
     }
-}
-
-fn named(by: &str) -> Result<String, FileError> {
-    let by = by.trim();
-    if by.is_empty() {
-        return Err(FileError { kind: "invalid", message: "say who this is from".into() });
-    }
-    Ok(evidence::scrub(by))
-}
-
-/// Changes the report at `path` and writes it back, with the file locked so an
-/// agent and a person cannot lose each other's addition. A file whose digest
-/// does not match is not built on.
-pub fn update<R>(path: &Path, change: impl FnOnce(&mut Report) -> Result<R, FileError>) -> Result<(R, Report), FileError> {
-    let io = |error: std::io::Error| FileError { kind: "io", message: format!("{}: {error}", path.display()) };
-    let _lock = store::lock(path).map_err(io)?;
-    let mut report = Report::load(path)?;
-    let checked = report.verify();
-    if !checked.ok {
-        return Err(FileError { kind: "invalid", message: format!("{} was not changed. {}", path.display(), checked.problems.join(" ")) });
-    }
-    let out = change(&mut report)?;
-    report.digest = report.digest_now();
-    report.save(path, true)?;
-    Ok((out, report))
 }
 
 impl Graph {
@@ -533,39 +351,6 @@ impl Report {
             let _ = writeln!(w, "| {} | {} | {status} | {} | {} | {} | {} |", code(&step.id), step.kind, cell(&caps.join(", ")), cell(&step.limits.join(", ")), step.findings, cell(&error));
         }
 
-        let _ = writeln!(w, "\n## Human conclusions\n");
-        let conclusions: Vec<&Note> = self.notes.iter().filter(|note| note.kind == NoteKind::Conclusion).collect();
-        if conclusions.is_empty() && self.reviews.is_empty() {
-            let _ = writeln!(w, "None yet: nobody has reviewed this report.");
-        }
-        for note in conclusions {
-            let about = note.finding.as_ref().map_or(String::new(), |finding| format!(" (about {})", code(finding)));
-            let _ = writeln!(w, "- {} — {}, {}{about}", cell(&note.text), cell(&note.by), format_rfc3339(note.at));
-        }
-        if !self.reviews.is_empty() {
-            let count = |state: ReviewState| self.reviews.values().filter(|review| review.state == state).count();
-            let unreviewed = run.findings.len().saturating_sub(self.reviews.len());
-            let _ = writeln!(
-                w,
-                "\nFindings reviewed: {} confirmed, {} rejected, {} need more, {unreviewed} not reviewed.",
-                count(ReviewState::Confirmed),
-                count(ReviewState::Rejected),
-                count(ReviewState::NeedsMore)
-            );
-        }
-
-        let _ = writeln!(w, "\n## Hypotheses\n");
-        let hypotheses: Vec<&Note> = self.notes.iter().filter(|note| note.kind == NoteKind::Hypothesis).collect();
-        if hypotheses.is_empty() {
-            let _ = writeln!(w, "None recorded.");
-        } else {
-            let _ = writeln!(w, "Suspected, and not shown by anything in this report.\n");
-        }
-        for note in hypotheses {
-            let about = note.finding.as_ref().map_or(String::new(), |finding| format!(" (about {})", code(finding)));
-            let _ = writeln!(w, "- {} — {}, {}{about}", cell(&note.text), cell(&note.by), format_rfc3339(note.at));
-        }
-
         for (class, title, lead) in [
             (Class::Derived, "Derived findings", "Worked out from the records below by a walk or a rule. A path is a connection in the data, not proof that anything can reach anything."),
             (Class::Observation, "Observations", "Rows of what the graph holds, as a query returned them."),
@@ -590,26 +375,9 @@ impl Report {
             evidence_markdown(w, record);
         }
 
-        let _ = writeln!(w, "\n## Action log\n\n| # | When | Who | Action | About | Outcome | Caps | Error |\n|---|---|---|---|---|---|---|---|");
-        for action in &self.actions {
-            let caps: Vec<String> = action.caps.iter().map(|(name, value)| format!("{name}={value}")).collect();
-            let _ = writeln!(
-                w,
-                "| {} | {} | {} | {} | {} | {} | {} | {} |",
-                action.seq,
-                format_rfc3339(action.at),
-                cell(&action.actor),
-                action.action,
-                code(&action.id),
-                cell(&action.outcome),
-                cell(&caps.join(", ")),
-                cell(action.error.as_deref().unwrap_or_default())
-            );
-        }
-
         let _ = writeln!(w, "\n## Check and reproduce\n");
         let _ = writeln!(w, "This page is a rendering of the report file, which is what is checked:\n");
-        let _ = writeln!(w, "```sh\nkhonsu report verify REPORT.json\nkhonsu report replay REPORT.json --db {}\n```\n", shell(&run.graph.display().to_string()));
+        let _ = writeln!(w, "```sh\nkhonsu investigate report verify REPORT.json\nkhonsu investigate report replay REPORT.json --db {}\n```\n", shell(&run.graph.display().to_string()));
         let _ = writeln!(w, "`verify` checks the digest above. `replay` makes the run again and compares finding IDs: on an unchanged graph the result ID is {} again.", code(&self.result_id));
         out
     }
@@ -621,17 +389,6 @@ impl Report {
         if let Some(verdict) = finding.verdict.known() {
             let _ = writeln!(w, "- Verdict: {}", cell(verdict));
         }
-        let review = match self.reviews.get(&finding.finding_id) {
-            Some(review) => format!(
-                "**{}** by {}, {}{}",
-                review.state.word(),
-                cell(&review.by),
-                format_rfc3339(review.at),
-                review.note.as_ref().map_or(String::new(), |note| format!(": {}", cell(note)))
-            ),
-            None => "not reviewed".into(),
-        };
-        let _ = writeln!(w, "- Review: {review}");
         if let Some(resource) = finding.resource.known() {
             let _ = writeln!(w, "- About: {}", code(resource));
         }

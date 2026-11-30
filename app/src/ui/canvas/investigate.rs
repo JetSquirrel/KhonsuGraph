@@ -142,11 +142,12 @@ impl GraphCanvas {
         cx.notify();
     }
 
-    /// Ask the plugins what they offer. A plugin not approved as it is now is
-    /// not started to find out.
+    /// Ask the plugins what they offer, caching by the current approved plugin
+    /// list so `set_data` does not spawn every plugin's `describe` subprocess
+    /// repeatedly.
     pub(super) fn discover_analyses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let analyses = smol::unblock(khonsu_core::plugin_analysis::offered).await;
+            let analyses = smol::unblock(cached_offered_analyses).await;
             this.update(cx, |this, cx| {
                 this.explorer.analyses = analyses;
                 cx.notify();
@@ -253,10 +254,53 @@ impl GraphCanvas {
     }
 
     pub(super) fn replace_canvas(&mut self, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>, cx: &mut Context<Self>) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        self._load_task = None;
         self.nodes.clear();
         self.edges.clear();
         self.selected = None;
         self.hidden = 0;
         self.load(nodes, edges, cx);
     }
+}
+
+type PluginFingerprint = Vec<(String, String, std::path::PathBuf, bool)>;
+
+fn plugin_fingerprint() -> PluginFingerprint {
+    let mut fp: PluginFingerprint = khonsu_core::plugin::list()
+        .into_iter()
+        .map(|info| {
+            let approved = khonsu_core::plugin::approval_state(&info)
+                == khonsu_core::plugin::ApprovalState::Approved;
+            (
+                info.id().to_string(),
+                info.manifest.version.clone(),
+                info.dir.clone(),
+                approved,
+            )
+        })
+        .collect();
+    fp.sort();
+    fp
+}
+
+/// Cache `plugin_analysis::offered()` across `set_data` calls while the set of
+/// installed & approved plugins is unchanged, avoiding spawning every plugin's
+/// `describe` subprocess on every query or dashboard refresh.
+fn cached_offered_analyses() -> Vec<Offered> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(PluginFingerprint, Vec<Offered>)>> = Mutex::new(None);
+    let fingerprint = plugin_fingerprint();
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((cached_fp, cached)) = guard.as_ref() {
+            if *cached_fp == fingerprint {
+                return cached.clone();
+            }
+        }
+    }
+    let offered = khonsu_core::plugin_analysis::offered();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((fingerprint, offered.clone()));
+    }
+    offered
 }

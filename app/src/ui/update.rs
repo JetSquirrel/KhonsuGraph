@@ -95,7 +95,7 @@ pub fn status(cx: &App) -> Status {
 /// Whether the check runs at launch: only once someone has turned it on.
 pub fn at_launch(cx: &mut App) -> bool {
     *cx.default_global::<Update>().at_launch.get_or_insert_with(|| {
-        crate::prefs::get("update_check").ok().flatten().is_some_and(|value| value == "on")
+        khonsu_core::settings::Settings::get_value("update_check").is_some_and(|value| value == "on")
     })
 }
 
@@ -104,7 +104,7 @@ pub fn at_launch(cx: &mut App) -> bool {
 pub fn toggle_at_launch(cx: &mut App) {
     let on = !at_launch(cx);
     cx.default_global::<Update>().at_launch = Some(on);
-    if let Err(error) = crate::prefs::set("update_check", if on { "on" } else { "off" }) {
+    if let Err(error) = khonsu_core::settings::Settings::set_value("update_check", if on { "on" } else { "off" }) {
         tracing::warn!("update_check not saved: {error:#}");
     }
     if on {

@@ -5,9 +5,7 @@ mod app;
 mod assets;
 mod crash;
 mod db;
-mod history;
 mod i18n;
-mod prefs;
 mod query;
 mod remote;
 mod setup;
@@ -40,7 +38,7 @@ fn main() {
     application.run(move |cx| {
         gpui_kit::init(cx);
         ui::init(cx);
-        let mode = match prefs::get("theme").ok().flatten().as_deref() {
+        let mode = match khonsu_core::settings::Settings::get_value("theme").as_deref() {
             Some("light") => ThemeMode::Light,
             _ => ThemeMode::Dark,
         };

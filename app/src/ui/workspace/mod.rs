@@ -45,6 +45,8 @@ pub struct QueryTab {
     pub language: Language,
     pub editor: Entity<EditorState>,
     pub results: Entity<ResultsPanel>,
+    /// Editor event subscription; dropped automatically when the tab closes.
+    pub(super) _subscription: Subscription,
 }
 
 /// A `.dash` spec, open as a tab, as in DuckLocal.
@@ -94,6 +96,9 @@ pub struct Workspace {
     active: usize,
     next_tab_id: u64,
     running: bool,
+    /// Debounced background persistence of open tabs so typing does not write
+    /// `settings.json` on every keystroke.
+    save_tabs_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -131,6 +136,7 @@ impl Workspace {
             active: 0,
             next_tab_id: 1,
             running: false,
+            save_tabs_task: None,
             _subscriptions: subscriptions,
         }
     }

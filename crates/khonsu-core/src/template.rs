@@ -295,7 +295,15 @@ impl Template {
         let amount = |amount: &Option<Amount>, most: u64, what: &str| match amount {
             Some(Amount::Fixed(number)) if *number == 0 || *number > most => Err(format!("{what} must be between 1 and {most}, not {number}")),
             Some(Amount::Parameter(text)) => match reference(text).and_then(|name| self.parameter(name)) {
-                Some(parameter) if parameter.kind == ParameterKind::Integer => Ok(()),
+                Some(parameter) if parameter.kind == ParameterKind::Integer => {
+                    if let Some(default) = &parameter.default {
+                        let raw = default.as_i64().unwrap_or(0);
+                        if raw < 1 || (raw as u64) > most {
+                            return Err(format!("the default of {what} ({text}) must be between 1 and {most}, not {raw}"));
+                        }
+                    }
+                    Ok(())
+                }
                 _ => Err(format!("{what} is {text:?}, which is not a number or an integer parameter")),
             },
             _ => Ok(()),
@@ -686,11 +694,14 @@ impl Runner<'_> {
             .collect()
     }
 
-    fn amount(&self, amount: &Option<Amount>, default: u64) -> u64 {
+    fn amount(&self, amount: &Option<Amount>, default: u64, most: u64) -> u64 {
         match amount {
             None => default,
-            Some(Amount::Fixed(number)) => *number,
-            Some(Amount::Parameter(text)) => reference(text).and_then(|name| self.bound.get(name)).and_then(|bound| bound.value.as_u64()).unwrap_or(default),
+            Some(Amount::Fixed(number)) => (*number).clamp(1, most),
+            Some(Amount::Parameter(text)) => reference(text)
+                .and_then(|name| self.bound.get(name))
+                .and_then(|bound| bound.value.as_u64())
+                .map_or(default, |value| value.clamp(1, most)),
         }
     }
 
@@ -706,12 +717,12 @@ impl Runner<'_> {
         let mut caps = Map::new();
         match &step.kind {
             StepKind::Walk { max_hops, max_nodes, max_edges, .. } => {
-                caps.insert("max_hops".into(), json!(self.amount(max_hops, u64::from(explore::DEFAULT_MAX_HOPS))));
-                caps.insert("max_nodes".into(), json!(self.amount(max_nodes, explore::DEFAULT_MAX_NODES as u64)));
-                caps.insert("max_edges".into(), json!(self.amount(max_edges, explore::DEFAULT_MAX_EDGES as u64)));
+                caps.insert("max_hops".into(), json!(self.amount(max_hops, u64::from(explore::DEFAULT_MAX_HOPS), u64::from(explore::MAX_HOPS))));
+                caps.insert("max_nodes".into(), json!(self.amount(max_nodes, explore::DEFAULT_MAX_NODES as u64, explore::MAX_NODES as u64)));
+                caps.insert("max_edges".into(), json!(self.amount(max_edges, explore::DEFAULT_MAX_EDGES as u64, explore::MAX_EDGES as u64)));
             }
             StepKind::Query { max_rows, .. } => {
-                caps.insert("max_rows".into(), json!(self.amount(max_rows, DEFAULT_MAX_ROWS as u64)));
+                caps.insert("max_rows".into(), json!(self.amount(max_rows, DEFAULT_MAX_ROWS as u64, MAX_ROWS as u64)));
             }
             StepKind::Analysis { .. } => {
                 caps.insert("timeout_seconds".into(), json!(crate::plugin::ANALYZE_TIMEOUT.as_secs()));
@@ -726,9 +737,9 @@ impl Runner<'_> {
             starts: from.iter().filter_map(|text| self.node(text)).collect(),
             direction: *direction,
             rel_types: types.clone(),
-            max_hops: self.amount(max_hops, u64::from(explore::DEFAULT_MAX_HOPS)) as u32,
-            max_nodes: self.amount(max_nodes, explore::DEFAULT_MAX_NODES as u64) as usize,
-            max_edges: self.amount(max_edges, explore::DEFAULT_MAX_EDGES as u64) as usize,
+            max_hops: self.amount(max_hops, u64::from(explore::DEFAULT_MAX_HOPS), u64::from(explore::MAX_HOPS)) as u32,
+            max_nodes: self.amount(max_nodes, explore::DEFAULT_MAX_NODES as u64, explore::MAX_NODES as u64) as usize,
+            max_edges: self.amount(max_edges, explore::DEFAULT_MAX_EDGES as u64, explore::MAX_EDGES as u64) as usize,
         };
         let walk = graph.explore(&request, self.cancel).map_err(step_error)?;
         let rule = self.rule(step);
@@ -772,7 +783,7 @@ impl Runner<'_> {
 
     fn query(&mut self, graph: &mut Graph, step: &Step) -> Result<Produced, StepError> {
         let StepKind::Query { cypher, max_rows, resource_column } = &step.kind else { unreachable!() };
-        let max_rows = self.amount(max_rows, DEFAULT_MAX_ROWS as u64) as usize;
+        let max_rows = self.amount(max_rows, DEFAULT_MAX_ROWS as u64, MAX_ROWS as u64) as usize;
         let params: Map<String, Json> = parameters_in(cypher).into_iter().filter_map(|name| self.bound.get(&name).map(|bound| (name, bound.value.clone()))).collect();
         let result = graph.run_read(Language::Cypher, cypher, &params, QueryOptions { max_rows }).map_err(step_error)?;
         if let Some(column) = resource_column.as_ref().filter(|column| !result.columns.contains(column)) {
@@ -982,6 +993,41 @@ impl Graph {
             };
             shown.insert(parameter.name.clone(), evidence::masked(&parameter.name, &value).0);
             bound.insert(parameter.name.clone(), Bound { value, node });
+        }
+
+        // Enforce bounds on integer parameters used as step limits (rejecting
+        // negative/zero values and values exceeding each cap instead of
+        // silently falling back to defaults or bypassing MAX_ROWS).
+        let check_amount = |amount: &Option<Amount>, most: u64, what: &str| -> Result<(), RunError> {
+            if let Some(Amount::Parameter(text)) = amount {
+                if let Some(name) = reference(text) {
+                    if let Some(bound) = bound.get(name) {
+                        let raw = bound.value.as_i64().ok_or_else(|| {
+                            RunError::new("usage", format!("parameter {name} ({what}) must be between 1 and {most}"))
+                        })?;
+                        if raw < 1 || (raw as u64) > most {
+                            return Err(RunError::new(
+                                "usage",
+                                format!("parameter {name} ({what}) must be between 1 and {most}, not {raw}"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+        for step in &template.steps {
+            match &step.kind {
+                StepKind::Walk { max_hops, max_nodes, max_edges, .. } => {
+                    check_amount(max_hops, u64::from(explore::MAX_HOPS), "max_hops")?;
+                    check_amount(max_nodes, explore::MAX_NODES as u64, "max_nodes")?;
+                    check_amount(max_edges, explore::MAX_EDGES as u64, "max_edges")?;
+                }
+                StepKind::Query { max_rows, .. } => {
+                    check_amount(max_rows, MAX_ROWS as u64, "max_rows")?;
+                }
+                StepKind::Analysis { .. } => {}
+            }
         }
 
         let fingerprint = self.fingerprint()?;

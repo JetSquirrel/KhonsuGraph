@@ -176,7 +176,18 @@ fn scalar_in_and_json_values_survive_reopen() {
 fn vector_results_are_json_arrays_after_reopen() {
     let dir = TestDir::new();
     {
-        let mut database = hawdb::Database::open(dir.graph()).unwrap();
+        // Initialize the directory via Graph::create so Windows gets the home durability anchor.
+        let graph = Graph::create(dir.graph(), "test").unwrap();
+        drop(graph);
+        let config = hawdb::DatabaseConfig {
+            namespace_durability_anchor: if cfg!(windows) {
+                dirs::home_dir().map(|h| khonsu_core::normalize_path(&h)).filter(|h| khonsu_core::normalize_path(&dir.graph()).starts_with(h))
+            } else {
+                None
+            },
+            ..hawdb::DatabaseConfig::default()
+        };
+        let mut database = hawdb::Database::open_with_config(dir.graph(), config).unwrap();
         let vector = hawdb::Value::Vector(hawdb::Vector::new(&[1.25, -2.5, 0.1]).unwrap());
         database.sql_session().query(
             "CREATE TABLE embeddings (id BIGINT PRIMARY KEY, embedding VECTOR(3))", &[],
@@ -365,4 +376,93 @@ fn text_that_is_not_ascii_is_a_query_like_any_other() {
     }
     let found = run(&mut graph, Language::Cypher, "MATCH (n:Host) WHERE n.name = '主机' RETURN n.name AS name");
     assert_eq!(found.rows, vec![vec![json!("主机")]]);
+}
+
+#[test]
+fn hawdb_version_matches_locked_dependency() {
+    assert_eq!(khonsu_core::HAWDB_VERSION, "0.39.0");
+}
+
+#[test]
+fn graph_create_on_locked_dir_preserves_existing_files() {
+    let dir = TestDir::new();
+    let path = dir.graph();
+    std::fs::create_dir_all(&path).unwrap();
+    // Simulate another process holding the writer lock while initializing the directory.
+    let lock = khonsu_core::lock::WriterLock::acquire(&path, "winner").unwrap();
+    // Create a sentinel file inside after acquiring the lock (as the winner would).
+    let sentinel = path.join("winner.marker");
+    std::fs::write(&sentinel, "keep").unwrap();
+    assert!(matches!(Graph::create(&path, "loser"), Err(OpenError::NotEmpty(_))));
+    assert!(sentinel.is_file(), "Graph::create must never delete another process's files");
+
+    // With only lock metadata, the concurrent creator must see the lock.
+    std::fs::remove_file(&sentinel).unwrap();
+    assert!(matches!(Graph::create(&path, "loser"), Err(OpenError::Locked(Some(owner))) if owner.program == "winner"));
+    assert!(path.join(khonsu_core::lock::LOCK_FILE).is_file());
+    drop(lock);
+    // A retry may reuse the empty directory once the first creator is gone.
+    Graph::create(&path, "retry").unwrap();
+}
+
+#[test]
+fn read_only_graph_blocks_concurrent_writer() {
+    let dir = TestDir::new();
+    {
+        let mut graph = Graph::create(dir.graph(), "setup").unwrap();
+        run(&mut graph, Language::Cypher, "CREATE (:Host {name: 'a'})");
+    }
+    let reader = Graph::open(dir.graph(), AccessMode::ReadOnly, "reader").unwrap();
+    assert!(matches!(Graph::open(dir.graph(), AccessMode::ReadWrite, "writer"), Err(OpenError::Locked(_))));
+    drop(reader);
+    Graph::open(dir.graph(), AccessMode::ReadWrite, "writer").unwrap();
+}
+
+#[test]
+fn run_read_allows_sql_explain_without_read_only_misclassification() {
+    let dir = TestDir::new();
+    let mut graph = Graph::create(dir.graph(), "test").unwrap();
+    run(&mut graph, Language::Sql, "CREATE TABLE assets (id INT PRIMARY KEY, name TEXT)");
+    let explained = graph
+        .run_read(Language::Sql, "EXPLAIN SELECT name FROM assets", &Map::new(), QueryOptions::default())
+        .unwrap();
+    assert_eq!(explained.columns, ["plan"]);
+    assert!(!explained.rows.is_empty());
+}
+
+#[test]
+fn schema_totals_stay_aligned_after_deleting_all_records() {
+    let dir = TestDir::new();
+    let mut graph = Graph::create(dir.graph(), "test").unwrap();
+    run(&mut graph, Language::Cypher, "CREATE (:Host {name: 'a'})-[:LINKS]->(:Host {name: 'b'})");
+    let before = graph.schema().unwrap();
+    assert_eq!((before.node_count, before.relationship_count), (2, 1));
+    run(&mut graph, Language::Cypher, "MATCH (n:Host) DETACH DELETE n");
+    let after = graph.schema().unwrap();
+    assert!(after.labels.is_empty(), "{after:?}");
+    assert!(after.relationship_types.is_empty(), "{after:?}");
+    assert_eq!((after.node_count, after.relationship_count), (0, 0), "{after:?}");
+}
+
+#[test]
+fn upgrade_fixtures_share_identical_fingerprint_and_schema() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/tests/fixtures");
+    let old_zip = fixtures.join("graph-hawdb-0.34.0.zip");
+    let new_zip = fixtures.join(format!("graph-hawdb-{}.zip", khonsu_core::HAWDB_VERSION));
+    assert!(new_zip.is_file(), "missing HawDB {} fixture at {}", khonsu_core::HAWDB_VERSION, new_zip.display());
+
+    let dir = TestDir::new();
+    let old_db = dir.0.path().join("old");
+    zip::ZipArchive::new(std::fs::File::open(&old_zip).unwrap()).unwrap().extract(&old_db).unwrap();
+    let mut old_graph = Graph::open(&old_db, AccessMode::ReadOnly, "test").unwrap();
+    let old_fp = old_graph.fingerprint().unwrap();
+    let old_schema = old_graph.schema().unwrap();
+
+    let extracted = dir.0.path().join("verified");
+    zip::ZipArchive::new(std::fs::File::open(&new_zip).unwrap()).unwrap().extract(&extracted).unwrap();
+    let mut new_graph = Graph::open(&extracted, AccessMode::ReadWrite, "test").unwrap();
+    assert_eq!(new_graph.fingerprint().unwrap(), old_fp);
+    assert_eq!(new_graph.schema().unwrap(), old_schema);
+    run(&mut new_graph, Language::Cypher, "CREATE (:Note {name: 'after upgrade'})");
+    assert_eq!(run(&mut new_graph, Language::Cypher, "MATCH (n) RETURN count(n) AS c").rows[0][0], json!(17));
 }

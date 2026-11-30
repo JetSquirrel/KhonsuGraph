@@ -144,12 +144,17 @@ impl Dashboard {
             .into_any_element()
     }
 
-    /// The SQL a plot's query last ran — sources and the current picks
-    /// included, so it runs as it stands in a query tab — or, before it has
-    /// run, the query as written.
+    /// The query a plot last ran — with the current picks applied so it runs as
+    /// it stands in a query tab — or, before it has run, the query as written.
     pub(super) fn render_sql(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let plot = &self.plots[ix];
         let title = plot.title.clone();
+        let language = self
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.queries.iter().find(|q| q.name == plot.query))
+            .map(|q| q.language)
+            .unwrap_or(khonsu_core::Language::Cypher);
         let sql = self
             .outcomes
             .get(&plot.query)
@@ -164,10 +169,14 @@ impl Dashboard {
             })
             .unwrap_or_default();
         let sql = sql.trim().to_string();
-        let styles = crate::spec::highlight::sql_styles(&sql, &*cx.theme().highlight_theme);
+        let styles = if language == khonsu_core::Language::Sql {
+            crate::spec::highlight::sql_styles(&sql, &*cx.theme().highlight_theme)
+        } else {
+            Vec::new()
+        };
         let copied = sql.clone();
         let opened = sql.clone();
-        // Headed as the plot's face is, so flipping to the SQL does not move
+        // Headed as the plot's face is, so flipping to the query does not move
         // the title.
         v_flex()
             .size_full()
@@ -202,7 +211,10 @@ impl Dashboard {
                             .ghost()
                             .label(tr("dashboard.sql.open"))
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(DashboardEvent::OpenSql { sql: opened.clone() })
+                                cx.emit(DashboardEvent::OpenQuery {
+                                    language,
+                                    text: opened.clone(),
+                                })
                             })),
                     ),
             )
@@ -241,27 +253,22 @@ impl Dashboard {
         if self.plots[ix].kind == "text" {
             return render_text(&self.plots[ix], cx);
         }
-        let (title, mut notice, failure, is_table, is_empty) = {
+        let (title, mut notice, failure, shows_table, legacy_fallback, is_empty) = {
             let plot = &self.plots[ix];
             let is_empty = match plot.kind.as_str() {
-                "map" => plot.geo.as_ref().is_none_or(|geo| geo.point_count() == 0),
                 "graph" => plot.graph.as_ref().is_none_or(|g| g.is_empty()),
-                "timeline" => plot.timeline.as_ref().is_none_or(|t| t.events.is_empty()),
-                "pie" => plot.pie.is_empty(),
-                _ => plot.points.is_empty(),
+                _ => self.results.get(&plot.query).is_none_or(|r| r.rows.is_empty()),
             };
             (
                 plot.title.clone(),
                 plot.notice.clone(),
                 plot.failure.clone(),
-                plot.kind == "table",
+                plot.shows_table(),
+                plot.legacy_fallback,
                 is_empty,
             )
         };
-        // The axis subtitle the results chart shows: which series, over which
-        // x column — for a pie, what the shares are of; for a map, which
-        // columns place the points. Tables and failures have nothing to say.
-        let drawn = !is_table && failure.is_none() && !is_empty;
+        let drawn = !shows_table && failure.is_none() && !is_empty;
         if failure.is_none() && self.is_pickable(&self.plots[ix].name) {
             let hint = tr("dashboard.filter.hint").to_string();
             notice = Some(match notice.take() {
@@ -269,81 +276,32 @@ impl Dashboard {
                 None => hint,
             });
         }
-        let mut legend = Vec::new();
         let axes = drawn.then(|| {
             let plot = &self.plots[ix];
-            let series = plot.series_names.join(", ");
-            match plot.kind.as_str() {
-                "map" => {
-                    if let Some(geo) = &plot.geo {
-                        let (notes, key) = map_notes(geo, cx);
-                        notice = match (notice.take(), notes) {
-                            (Some(a), Some(b)) => Some(crate::i18n::join(&a, &b)),
-                            (a, b) => a.or(b),
-                        };
-                        legend = key;
-                    }
-                    plot.label_name.clone()
-                }
-                "graph" => {
-                    let graph = plot.graph.as_ref();
-                    let nodes = graph.map_or(0, |g| g.nodes.len());
-                    let mut counts = trf(
-                        "dashboard.graph.counts",
-                        &[&nodes.to_string(), &graph.map_or(0, |g| g.edges.len()).to_string()],
-                    );
-                    // Say when the picture is not the whole result: rows the
-                    // dashboard dropped, or nodes past what the canvas draws.
-                    if let Some(rows) = plot.graph_rows_cut {
-                        counts = crate::i18n::join(&counts, &trf("dashboard.graph.rows_cut", &[&rows.to_string()]));
-                    }
-                    if nodes > crate::ui::canvas::NODE_LIMIT {
-                        counts = crate::i18n::join(
-                            &counts,
-                            &trf("canvas.truncated", &[&crate::ui::canvas::NODE_LIMIT.to_string(), &nodes.to_string()]),
-                        );
-                    }
-                    counts
-                }
-                "timeline" => {
-                    let events = plot.timeline.as_ref().map_or(0, |t| t.events.len());
-                    match plot.series_names.first() {
-                        Some(lanes) => trf("timeline.title_lanes", &[&events.to_string(), &plot.label_name, lanes]),
-                        None => trf("timeline.title", &[&events.to_string(), &plot.label_name]),
-                    }
-                }
-                "pie" => {
-                    legend = pie_parts(&plot.pie, series.clone().into(), "dashboard-pie-key", cx).1;
-                    trf("chart.pie.title", &[&series, &plot.label_name])
-                }
-                _ => {
-                    // Several series need a key; one is named in the title.
-                    if plot.series_names.len() > 1 {
-                        legend = plot
-                            .series_names
-                            .iter()
-                            .enumerate()
-                            .map(|(s, name)| {
-                                (
-                                    crate::ui::palette::color(s, cx),
-                                    SharedString::from(name.clone()),
-                                )
-                            })
-                            .collect();
-                    }
-                    trf("chart.title.by", &[&series, &plot.label_name])
-                }
+            let graph = plot.graph.as_ref();
+            let nodes = graph.map_or(0, |g| g.nodes.len());
+            let mut counts = trf(
+                "dashboard.graph.counts",
+                &[&nodes.to_string(), &graph.map_or(0, |g| g.edges.len()).to_string()],
+            );
+            // Say when the picture is not the whole result: rows the
+            // dashboard dropped, or nodes past what the canvas draws.
+            if let Some(rows) = plot.graph_rows_cut {
+                counts = crate::i18n::join(&counts, &trf("dashboard.graph.rows_cut", &[&rows.to_string()]));
             }
+            if nodes > crate::ui::canvas::NODE_LIMIT {
+                counts = crate::i18n::join(
+                    &counts,
+                    &trf("canvas.truncated", &[&crate::ui::canvas::NODE_LIMIT.to_string(), &nodes.to_string()]),
+                );
+            }
+            counts
         });
-        // What is plotted, then what a click does, behind an info mark beside
-        // the title, so a grid of plots does not spend a line on each. A key
-        // that already names the series says the first half better, so a
-        // keyed line or bar plot leaves it out.
-        let keyed_xy = !legend.is_empty() && !matches!(self.plots[ix].kind.as_str(), "pie" | "map");
-        let subtitle = match (axes.filter(|_| !keyed_xy), notice) {
+        let subtitle = match (axes, notice) {
             (Some(axes), Some(notice)) => Some(crate::i18n::join(&axes, &notice)),
             (axes, notice) => axes.or(notice),
         };
+        let legacy_banner = legacy_fallback.then(|| self.plots[ix].notice.clone()).flatten();
 
         let body = if let Some(message) = failure {
             div()
@@ -354,64 +312,31 @@ impl Dashboard {
                         .title(tr("dashboard.plot_failed")),
                 )
                 .into_any_element()
-        } else if is_table {
-            self.render_table(ix, window, cx)
+        } else if shows_table {
+            let table = self.render_table(ix, window, cx);
+            match legacy_banner {
+                Some(banner) => v_flex()
+                    .size_full()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(CARD_INSET))
+                            .pb_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(banner),
+                    )
+                    .child(div().flex_1().min_h_0().child(table))
+                    .into_any_element(),
+                None => table,
+            }
         } else if is_empty {
-            empty_chart(cx)
-        } else if self.plots[ix].kind == "graph" {
+            empty_panel(cx)
+        } else {
             match self.graph_canvas(ix, window, cx) {
                 Some(canvas) => div().size_full().child(canvas).into_any_element(),
-                None => empty_chart(cx),
+                None => empty_panel(cx),
             }
-        } else if self.plots[ix].kind == "bar" && self.is_pickable(&self.plots[ix].name) {
-            let picked = self.picked_bands(&self.plots[ix]);
-            let chart = GroupedBars::new(
-                (
-                    ElementId::from("dashboard-chart"),
-                    self.plots[ix].name.clone(),
-                ),
-                &self.plots[ix],
-            )
-            .selected(picked);
-            // The chart fills this box, so the box's bounds are the chart's:
-            // the canvas records them for the click to hit-test against.
-            let bounds = self
-                .plot_bounds
-                .entry(self.plots[ix].name.clone())
-                .or_default()
-                .clone();
-            div()
-                .size_full()
-                .px_2()
-                .pb_2()
-                .child(
-                    div()
-                        .size_full()
-                        .relative()
-                        .cursor_pointer()
-                        .child(chart)
-                        .child(
-                            canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full(),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.bar_clicked(ix, event.position, cx)
-                            }),
-                        ),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .size_full()
-                .px_2()
-                .pb_2()
-                .child(chart_element(ix, &self.plots[ix], cx))
-                .into_any_element()
         };
 
         v_flex()
@@ -442,10 +367,7 @@ impl Dashboard {
                             .when_some(subtitle, |this, subtitle| {
                                 this.child(plot_info(ix, subtitle, cx))
                             }),
-                    )
-                    .when(!legend.is_empty(), |this| {
-                        this.child(legend_row(legend, cx))
-                    }),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
@@ -461,7 +383,7 @@ impl Dashboard {
     ) -> AnyElement {
         let query = self.plots[ix].query.clone();
         let Some(result) = self.results.get(&query).cloned() else {
-            return empty_chart(cx);
+            return empty_panel(cx);
         };
         if self.tables[ix].is_none() {
             let delegate = SpecTableDelegate::new(result.clone());
@@ -557,90 +479,6 @@ impl Dashboard {
                     ),
             )
             .into_any_element()
-    }
-}
-
-/// One plot's chart element, built from the prepared data on each frame;
-/// cloning the `Arc`s is a refcount bump, not a copy of the row set.
-pub(super) fn chart_element(plot_ix: usize, plot: &PreparedPlot, cx: &App) -> AnyElement {
-    let palette = crate::ui::palette::series(cx);
-    let id = ("dashboard-chart", plot_ix);
-    // The hand-built plots key their hover state and path caches on the
-    // plot's name — unique after validation — which survives reordering the
-    // spec's blocks where the panel index would not.
-    let named_id = || (ElementId::from("dashboard-chart"), plot.name.clone());
-    // A label count the axis can fit, not a stride: wide labels (dates) get
-    // few ticks, and the first and last value are always among them.
-    let x_labels = x_label_count(&plot.points);
-    let single = plot.series_names.len() <= 1;
-    let name = plot
-        .series_names
-        .first()
-        .cloned()
-        .unwrap_or_else(|| plot.title.clone());
-
-    match plot.kind.as_str() {
-        "pie" => pie_parts(&plot.pie, name.into(), named_id(), cx).0,
-        "timeline" => match &plot.timeline {
-            Some(timeline) => crate::spec::timeline::render(&plot.name, timeline, cx),
-            None => empty_chart(cx),
-        },
-        "map" => match &plot.geo {
-            Some(geo) => GeoPlot::new(named_id(), geo.clone()).into_any_element(),
-            None => empty_chart(cx),
-        },
-        // Every bar draws on the hand-built chart, one series or several: it
-        // colours by series, and lays a category axis on its side rather than
-        // drop the labels that do not fit.
-        "bar" => GroupedBars::new(named_id(), plot).into_any_element(),
-        "area" if single => {
-            let color = palette[0];
-            AreaChart::new(plot.points.clone())
-                .x(|d: &Arc<PlotPoint>| d.band.clone())
-                .id(id)
-                .y(|d: &Arc<PlotPoint>| d.values[0])
-                .stroke(color)
-                .fill(linear_gradient(
-                    0.,
-                    linear_color_stop(color.opacity(0.4), 1.),
-                    linear_color_stop(color.opacity(0.05), 0.),
-                ))
-                .linear()
-                .name(name)
-                .x_tick_count(x_labels)
-                .tooltip_value(|_: &Arc<PlotPoint>, _: usize, v: f64| format_value(v).into())
-                .into_any_element()
-        }
-        // A scatter's points are not connected, and its x is the band axis
-        // `prepare` built — the hand-built plot draws it that way, one series
-        // or many.
-        "scatter" => SeriesPlot::scatter(named_id(), plot).into_any_element(),
-        // The catalog's one multi-series chart fills; filling is what `area`
-        // asks for.
-        "area" => {
-            let mut chart = AreaChart::new(plot.points.clone())
-                .x(|d: &Arc<PlotPoint>| d.band.clone())
-                .linear()
-                .id(id)
-                .x_tick_count(x_labels)
-                .tooltip_value(|_: &Arc<PlotPoint>, _: usize, v: f64| format_value(v).into());
-            for (s, series_name) in plot.series_names.iter().enumerate() {
-                let color = palette[s % palette.len()];
-                chart = chart
-                    .y(move |d: &Arc<PlotPoint>| d.values[s])
-                    .stroke(color)
-                    .fill(linear_gradient(
-                        0.,
-                        linear_color_stop(color.opacity(0.4), 1.),
-                        linear_color_stop(color.opacity(0.05), 0.),
-                    ))
-                    .name(series_name.clone());
-            }
-            chart.into_any_element()
-        }
-        // A line, one series or several, draws lines and no fill, straight
-        // between points and over a labelled value axis.
-        _ => SeriesPlot::lines(named_id(), plot).into_any_element(),
     }
 }
 
@@ -751,9 +589,8 @@ pub(super) fn plot_info(ix: usize, text: String, cx: &App) -> impl IntoElement {
         .tooltip(text)
 }
 
-/// The plot body when nothing parsed: the same medium-over-muted message the
-/// results chart's empty state uses.
-pub(super) fn empty_chart(cx: &App) -> AnyElement {
+/// The plot body when no rows or graph elements were returned.
+pub(super) fn empty_panel(cx: &App) -> AnyElement {
     v_flex()
         .size_full()
         .items_center()
@@ -761,7 +598,7 @@ pub(super) fn empty_chart(cx: &App) -> AnyElement {
         .p_4()
         .gap_2()
         .child(
-            Icon::new(IconName::ChartPie)
+            Icon::new(AssetIcon::ChartNoAxesColumn)
                 .large()
                 .text_color(cx.theme().muted_foreground.alpha(0.5)),
         )
@@ -769,7 +606,7 @@ pub(super) fn empty_chart(cx: &App) -> AnyElement {
             div()
                 .font_weight(FontWeight::MEDIUM)
                 .text_center()
-                .child(tr("chart.empty.no_rows")),
+                .child(tr("dashboard.empty_rows")),
         )
         .into_any_element()
 }

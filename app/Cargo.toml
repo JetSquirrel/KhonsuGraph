@@ -22,13 +22,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 khonsu-dash.workspace = true
 # The dashboard source editor speaks LSP types, as in DuckLocal.
 lsp-types = "0.97"
-# Map tiles, opt-in like DuckLocal's base map.
+# Update checks against GitHub Releases (see ui/update.rs).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 unicode-width = "0.2"
 # Checks a downloaded update against the digest its release lists.
 sha2 = "0.10"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 # A CLI call borrows the console it was typed in (see windows.rs).
