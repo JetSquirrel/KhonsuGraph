@@ -30,7 +30,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// What `path` holds: `None` when there is no such file, or it is empty.
 /// An error names the file when it can't be read or isn't the JSON expected.
 pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    let bytes = match fs::read(path) {
+    let bytes = match retry_denied(|| fs::read(path)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io::Error::new(error.kind(), format!("{}: {error}", path.display()))),
@@ -71,7 +71,7 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        replace(&temporary, path)
+        retry_denied(|| fs::rename(&temporary, path))
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -79,12 +79,14 @@ pub fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Renames over `to`. On Windows that is refused for the moment another
-/// process has `to` open, so it is tried again for a short while.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
+/// Runs `operation`, trying again for a short while when Windows refuses it.
+/// A file can't be renamed over while another process has it open, nor
+/// opened while it is being renamed over: both fail with "Access is denied"
+/// for that moment, and readers don't take the lock.
+fn retry_denied<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let started = Instant::now();
     loop {
-        match fs::rename(from, to) {
+        match operation() {
             Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied && started.elapsed() < Duration::from_secs(2) => {
                 std::thread::sleep(Duration::from_millis(15));
             }
@@ -234,9 +236,20 @@ mod tests {
                     })
                 })
                 .collect();
-            writers.into_iter().for_each(|writer| writer.join().unwrap());
+            // Stop the reader before reporting a writer's panic: the scope
+            // waits for every thread, so a reader left running hangs the test.
+            let written: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
             done.store(true, Ordering::Relaxed);
-            assert!(reader.join().unwrap() > 0);
+            let reads = reader.join();
+            for outcome in written {
+                if let Err(panic) = outcome {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            match reads {
+                Ok(reads) => assert!(reads > 0),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
         });
         let counts = read::<Counts>(&path).unwrap().unwrap();
         assert_eq!(counts["total"], 200);
