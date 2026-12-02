@@ -86,7 +86,7 @@ impl GraphCanvas {
         let path_refs = self.explorer.exact_path_to(node);
         let query = self.query.clone();
         let suggested = format!("investigation.{EXTENSION}");
-        let directory = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf()).unwrap_or_else(std::env::temp_dir);
+        let directory = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
         let rx = cx.prompt_for_new_path(&directory, Some(&suggested));
         window
             .spawn(cx, async move |cx| {

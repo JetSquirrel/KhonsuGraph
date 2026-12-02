@@ -82,7 +82,7 @@ khonsu graph analyze outliers --db graphs/audit --top 10  # accounts unlike the 
 ## Investigations
 
 `khonsu graph explore` follows relationships from a node within caps, `khonsu
-evidence` says what supports a record, `khonsu investigate` saves a line of
+graph evidence` says what supports a record, `khonsu investigate` saves a line of
 inquiry and reopens it against the graph as it is now, and `khonsu graph snapshot`
 says what changed between two points. See [saved investigations](docs/investigations.md),
 [snapshots](docs/snapshots.md) and [what the gates test](docs/investigation-gates.md).
@@ -104,11 +104,11 @@ khonsu investigate report replay db.report.json
 Every finding names the records behind it, the caps that applied and what was
 missing. See [templates](docs/templates.md) and [reports](docs/reports.md).
 
-## HawDB 0.39.0 notes
+## HawDB 0.41.0 notes
 
-KhonsuGraph pins HawDB to 0.39.0. The engine tests compare the schema and
-fingerprint of graphs saved by 0.34.0 and 0.39.0. See the
-[0.34](docs/hawdb-0.34-upgrade.md), [0.27](docs/hawdb-0.27-upgrade.md), [0.24](docs/hawdb-0.24-upgrade.md), [0.22](docs/hawdb-0.22-upgrade.md), [0.19](docs/hawdb-0.19-upgrade.md), [0.15](docs/hawdb-0.15-upgrade.md), [0.12](docs/hawdb-0.12-upgrade.md) and [0.11 validation](docs/hawdb-0.11-upgrade.md)
+KhonsuGraph pins HawDB to 0.41.0. The engine tests compare the schema and
+fingerprint of graphs saved by 0.34.0, 0.39.0 and 0.41.0. See the
+[0.41](docs/hawdb-0.41-upgrade.md), [0.34](docs/hawdb-0.34-upgrade.md), [0.27](docs/hawdb-0.27-upgrade.md), [0.24](docs/hawdb-0.24-upgrade.md), [0.22](docs/hawdb-0.22-upgrade.md), [0.19](docs/hawdb-0.19-upgrade.md), [0.15](docs/hawdb-0.15-upgrade.md), [0.12](docs/hawdb-0.12-upgrade.md) and [0.11 validation](docs/hawdb-0.11-upgrade.md)
 for earlier database compatibility checks.
 
 - Graphs written before HawDB 0.31, by every KhonsuGraph build up to v0.3.0,

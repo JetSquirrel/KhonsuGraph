@@ -271,7 +271,7 @@ V1.1 之后再考虑：Azure 和 Wazuh 官方插件、Windows 与 Linux 构建�
 
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
-| HawDB 版本迭代导致接口变化 | 升级时要改引擎层 | 引擎访问封装在一个模块内，锁定 crate 版本；你本人是贡献者，可提前获知变更。现状有漏口：`hawdb::Value` 直接出现在 merge、schema、investigation、explore、result 五个模块，四周内从 0.11 升到 0.29，每次升级都会波及它们 |
+| HawDB 版本迭代导致接口变化 | 升级时要改引擎层 | 引擎访问封装在 `khonsu-core::engine` 模块内，锁定 crate 版本（`hawdb::Value` 已全部收回 engine 模块，外部只见 JSON 与内部 `PropValue`）；你本人是贡献者，可提前获知变更 |
 | 单写者限制让 GUI 与 CLI 冲突 | agent 用 CLI 查询时可能打不开正在被 GUI 占用的库 | 先确认只读多进程是否可行，不行就让 CLI 在 GUI 运行时给出明确提示 |
 | 图画布工作量大 | 拖慢 M1 | 已改用 gpui-graph 组件库，力导布局、交互和社区显示不再在应用内实现 |
 | gpui-kit 与 gpui-graph 的 GPUI 或 gpui-base 版本不一致 | GPUI 类型不兼容，或 gpui-base 主题状态分离 | Cargo.lock 锁定解析版本，同时升级；gpui-graph 由你维护，可先发版再跟进 |
@@ -289,6 +289,7 @@ V1.1 之后再考虑：Azure 和 Wazuh 官方插件、Windows 与 Linux 构建�
 - [x] 插件形态：独立进程，stdio 上的 JSON 行，任何语言都能写（示例插件是 Python）；只有主程序写库。
 - [x] V1 官方插件：CSV、AWS、Neo4j（Neo4j 用于接入 Cartography 等已填好的图）。Azure 和 Wazuh 未做，放 V1.1 不变。
 - [x] 产品主线：图调查为主线，仪表盘 BI 冻结（见"方向"一节）。
+- [x] 引擎封装：`hawdb::Value` 已收回 `khonsu-core::engine` 模块，非引擎模块不再直接引用 `hawdb` 类型。
 
 **待确认**
 
@@ -296,7 +297,6 @@ V1.1 之后再考虑：Azure 和 Wazuh 官方插件、Windows 与 Linux 构建�
 - [ ] "冻结"的边界：已在做或用户故事依赖的仪表盘改动（如时间线面板的后续）算不算 BI 扩展？建议只修 bug，新展示需求进调查视图。
 - [ ] 对外定位：官网和 README 的一句话介绍改成"本地图调查工具"，还是保持"HawDB 图工作台"、只在功能上倾向调查？
 - [ ] 五个用户故事的 `.dash` 示例：保留为调查结论的展示，还是逐步改成可重开的调查文件（`.investigation`）？
-- [ ] 引擎封装漏口：是否在下一次 HawDB 升级前，把 `hawdb::Value` 收回 engine 模块？
 - [ ] 域名：khonsugraph 的 .com / .app / .dev 是否可用（含 khonshugraph 等拼写变体）？
 
 ## 成功指标

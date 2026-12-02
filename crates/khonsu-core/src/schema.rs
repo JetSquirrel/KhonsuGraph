@@ -4,8 +4,8 @@
 //! reflects what the directory actually holds.
 
 use crate::engine::{Graph, QueryError};
-use hawdb::Value;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -167,11 +167,8 @@ fn load_tables(graph: &mut Graph) -> Result<Vec<TableInfo>, QueryError> {
 }
 
 fn exact_count(graph: &mut Graph, query: &str) -> Option<u64> {
-    let rows = graph.raw_cypher(query, &BTreeMap::new()).ok()?;
-    match rows.first()?.first()? {
-        Value::Int(count) => Some(*count as u64),
-        _ => None,
-    }
+    let rows = graph.raw_cypher(query, &Map::new()).ok()?;
+    rows.first()?.first()?.as_i64().map(|count| count as u64)
 }
 
 /// Backquotes an identifier when it is not a plain Cypher name.
@@ -185,16 +182,10 @@ pub fn quote_ident(name: &str) -> String {
     }
 }
 
-fn text(row: &BTreeMap<String, Value>, key: &str) -> Option<String> {
-    match row.get(key)? {
-        Value::String(s) => Some(s.clone()),
-        _ => None,
-    }
+fn text(row: &Map<String, Json>, key: &str) -> Option<String> {
+    row.get(key)?.as_str().map(String::from)
 }
 
-fn int(row: &BTreeMap<String, Value>, key: &str) -> Option<u64> {
-    match row.get(key)? {
-        Value::Int(i) => Some(*i as u64),
-        _ => None,
-    }
+fn int(row: &Map<String, Json>, key: &str) -> Option<u64> {
+    row.get(key)?.as_i64().map(|i| i as u64)
 }

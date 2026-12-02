@@ -114,7 +114,6 @@ pub fn check(args: CheckArgs) -> Result<Value, CliError> {
     if !args.file.is_file() {
         return Err(CliError::new("io", format!("{}: no such file", args.file.display())));
     }
-    let _checking = presence::Checking::start(&args.file);
     match Graph::open(&db, AccessMode::ReadOnly, PROGRAM) {
         Ok(mut graph) => khonsu_dash::check::check_file(&args.file, &mut graph, args.summary).map_err(|e| CliError {
             kind: e.kind.to_string(),
@@ -228,33 +227,8 @@ pub fn comments(args: CommentsArgs) -> Result<Value, CliError> {
             CliError::new("io", message)
         }
     };
-    let thread_plot = |id: &str| {
-        comments::load(file)
-            .ok()
-            .and_then(|c| c.threads.into_iter().find(|t| t.id == id))
-            .map(|t| t.plot)
-    };
     let resolve_id = args.resolve.clone().filter(|id| !id.is_empty());
     let resolve = args.resolve.is_some();
-
-    // The window marks the plot a reply or a new thread is on, and the plots
-    // whose open threads a listing reads.
-    let (activity, marked): (Activity, Vec<String>) = match (&args.reply, &args.add) {
-        (Some(id), _) => (Activity::Replying, thread_plot(id).into_iter().collect()),
-        (None, Some(plot)) => (Activity::Replying, vec![plot.clone()]),
-        (None, None) if !resolve && args.reopen.is_none() => {
-            let mut plots: Vec<String> = comments::load(file)
-                .map(|c| c.threads.into_iter().filter(|t| args.all || !t.resolved).map(|t| t.plot).collect())
-                .unwrap_or_default();
-            plots.sort();
-            plots.dedup();
-            (Activity::Reading, plots)
-        }
-        _ => (Activity::Reading, Vec::new()),
-    };
-    if !marked.is_empty() {
-        presence::announce(file, activity, marked);
-    }
 
     let changed = if let Some(id) = &args.reply {
         let text = need_text()?;

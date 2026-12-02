@@ -16,7 +16,7 @@ use crate::protocol::{
     AnalysisEdge, AnalysisInfo, AnalysisNode, AnalyzeRequest, ConditionStatus, FindingRecord, HopRef, RuleInfo, VerdictInfo,
     PROTOCOL_VERSION,
 };
-use crate::result::{value_to_json, GraphCollector, GraphData, GraphEdge, GraphNode};
+use crate::result::{GraphCollector, GraphData, GraphEdge, GraphNode};
 use crate::settings::{RunStatus, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
@@ -211,14 +211,14 @@ impl Graph {
     /// Reads what `info` asks for, up to the cap. This holds the graph, and
     /// running the plugin afterwards does not.
     pub fn read_analysis_input(&mut self, info: &AnalysisInfo) -> Result<AnalysisInput, QueryError> {
-        let params = BTreeMap::new();
+        let params = serde_json::Map::new();
         let mut collector = GraphCollector::default();
         let mut complete = true;
         let mut read = |collector: &mut GraphCollector, text: String| -> Result<bool, QueryError> {
             let rows = self.raw_cypher(&text, &params)?;
             let whole = rows.len() <= MAX_RECORDS;
             for row in rows.iter().take(MAX_RECORDS) {
-                row.iter().for_each(|value| collector.visit(&value_to_json(value)));
+                row.iter().for_each(|value| collector.visit(value));
             }
             Ok(whole)
         };

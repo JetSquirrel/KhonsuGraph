@@ -30,13 +30,11 @@
 //! What the graph already holds is read back in pages of scalars: HawDB caps
 //! a read's rows, payload and memory, and a source can be far larger.
 
-use crate::engine::{Graph, NodeUpsert, QueryError, RelationshipCreate};
-use crate::result::json_to_value;
+use crate::engine::{Graph, NodeUpsert, PropValue, QueryError, RelationshipCreate};
 use crate::schema::quote_ident;
-use hawdb::Value;
 use khonsu_plugin_protocol::{EdgeRecord, NodeRecord};
 use serde::{Deserialize, Serialize};
-use serde_json::Value as Json;
+use serde_json::{json, Map, Value as Json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const ID_PROPERTY: &str = "khonsu_id";
@@ -114,7 +112,7 @@ struct WrittenNode {
 
 /// FNV-1a of the stored properties: stable across builds, unlike std's
 /// hasher, so an unchanged relationship stays unchanged after an upgrade.
-fn properties_hash(properties: &BTreeMap<String, Value>) -> String {
+fn properties_hash(properties: &BTreeMap<String, PropValue>) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in format!("{properties:?}").bytes() {
         hash ^= u64::from(byte);
@@ -125,7 +123,7 @@ fn properties_hash(properties: &BTreeMap<String, Value>) -> String {
 
 /// A record's properties as they are stored: identifier keys, nested
 /// values as JSON text.
-fn user_properties(properties: &serde_json::Map<String, Json>) -> BTreeMap<String, Value> {
+fn user_properties(properties: &Map<String, Json>) -> BTreeMap<String, PropValue> {
     properties
         .iter()
         .filter_map(|(key, value)| Some((property_key(key)?, property_value(value))))
@@ -201,7 +199,7 @@ impl<'g> Merger<'g> {
     /// on every row. A repeat that differs is written, so the last one wins.
     pub fn add_node(&mut self, node: NodeRecord) -> Result<(), QueryError> {
         let mut record = user_properties(&node.properties);
-        record.insert(String::new(), Value::String(node.label.clone()));
+        record.insert(String::new(), PropValue::String(node.label.clone()));
         let hash = properties_hash(&record);
         if let Some(previous) = self.seen_nodes.insert(node.id.clone(), hash.clone()) {
             self.stats.duplicate_nodes += 1;
@@ -390,10 +388,10 @@ impl<'g> Merger<'g> {
                 "MATCH (n:{}) WHERE n.{ID_PROPERTY} = $kid RETURN id(n) AS i",
                 quote_ident(&label)
             );
-            let params = BTreeMap::from([("kid".to_string(), Value::String(kid.clone()))]);
+            let params = Map::from_iter([("kid".to_string(), json!(kid))]);
             for row in self.graph.raw_cypher_named(&query, &params)? {
-                if let Some(Value::Int(id)) = row.get("i") {
-                    out.push((label.clone(), kid.clone(), *id));
+                if let Some(id) = row.get("i").and_then(Json::as_i64) {
+                    out.push((label.clone(), kid.clone(), id));
                 }
             }
         }
@@ -429,15 +427,15 @@ impl<'g> Merger<'g> {
             quote_ident(&old.pattern.rel_type),
             quote_ident(&old.pattern.target_label),
         );
-        let params = BTreeMap::from([("id".to_string(), Value::Int(old.id))]);
+        let params = Map::from_iter([("id".to_string(), json!(old.id))]);
         let rows = self.graph.raw_cypher_named(&query, &params)?;
-        let Some(Value::Map(map)) = rows.first().and_then(|row| row.get("r")) else {
+        let Some(Json::Object(map)) = rows.first().and_then(|row| row.get("r")) else {
             return Ok(None);
         };
-        let properties: BTreeMap<String, Value> = map
+        let properties: BTreeMap<String, PropValue> = map
             .iter()
-            .filter(|(k, v)| !matches!(k.as_str(), "_id" | "type" | "source_id" | "target_id") && !matches!(v, Value::Null))
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .filter(|(k, v)| !matches!(k.as_str(), "_id" | "type" | "source_id" | "target_id") && !v.is_null())
+            .map(|(k, v)| (k.clone(), PropValue::from_json(v)))
             .collect();
         let pattern = EdgePattern {
             source_label: source_label.clone(),
@@ -497,10 +495,7 @@ impl<'g> Merger<'g> {
         for rel_type in rel_types {
             let query = format!("MATCH (a)-[r:{}]->(b) {columns}", quote_ident(&rel_type));
             for row in self.pages(&query)? {
-                let text = |column: &str| match row.get(column) {
-                    Some(Value::String(s)) => Some(s.clone()),
-                    _ => None,
-                };
+                let text = |column: &str| row.get(column).and_then(Json::as_str).map(String::from);
                 if text("s").as_deref() != Some(self.source.as_str()) {
                     continue;
                 }
@@ -508,17 +503,24 @@ impl<'g> Merger<'g> {
                     Some(kid),
                     Some(source),
                     Some(target),
-                    Some(Value::Int(id)),
-                    Some(Value::Int(source_id)),
-                    Some(Value::Int(target_id)),
-                ) = (text("k"), text("a"), text("b"), row.get("i"), row.get("ai"), row.get("bi"))
+                    Some(id),
+                    Some(source_id),
+                    Some(target_id),
+                ) = (
+                    text("k"),
+                    text("a"),
+                    text("b"),
+                    row.get("i").and_then(Json::as_i64),
+                    row.get("ai").and_then(Json::as_i64),
+                    row.get("bi").and_then(Json::as_i64),
+                )
                 else {
                     continue;
                 };
-                if !seen_ids.insert(*id) {
+                if !seen_ids.insert(id) {
                     continue;
                 }
-                let (Some(source_label), Some(target_label)) = (labels_by_id.get(source_id), labels_by_id.get(target_id)) else {
+                let (Some(source_label), Some(target_label)) = (labels_by_id.get(&source_id), labels_by_id.get(&target_id)) else {
                     continue;
                 };
                 let pattern = EdgePattern {
@@ -527,8 +529,8 @@ impl<'g> Merger<'g> {
                     target_label: target_label.clone(),
                 };
                 found.entry(kid).or_default().push(ExistingEdge {
-                    id: *id,
-                    source_id: *source_id,
+                    id,
+                    source_id,
                     pattern,
                     source,
                     target,
@@ -541,15 +543,15 @@ impl<'g> Merger<'g> {
 
     /// Every row of `query`, a keyset page that takes `$from`, returns the
     /// internal ID as `i`, and is `ORDER BY i LIMIT`ed to the page size.
-    fn pages(&mut self, query: &str) -> Result<Vec<BTreeMap<String, Value>>, QueryError> {
+    fn pages(&mut self, query: &str) -> Result<Vec<Map<String, Json>>, QueryError> {
         let mut rows = Vec::new();
-        let mut from = 0;
+        let mut from = 0_i64;
         loop {
-            let page = self.graph.raw_cypher_named(query, &BTreeMap::from([("from".to_string(), Value::Int(from))]))?;
+            let page = self.graph.raw_cypher_named(query, &Map::from_iter([("from".to_string(), json!(from))]))?;
             let full = page.len() >= self.page;
-            match page.last().and_then(|row| row.get("i")) {
-                Some(Value::Int(id)) => from = id + 1,
-                _ => {
+            match page.last().and_then(|row| row.get("i")).and_then(Json::as_i64) {
+                Some(id) => from = id + 1,
+                None => {
                     rows.extend(page);
                     break;
                 }
@@ -586,15 +588,19 @@ impl<'g> Merger<'g> {
                 self.page
             );
             for row in self.pages(&query)? {
-                let (Some(Value::Int(id)), Some(Value::String(source)), Some(Value::String(kid))) = (row.get("i"), row.get("s"), row.get("k")) else {
+                let (Some(id), Some(source), Some(kid)) = (
+                    row.get("i").and_then(Json::as_i64),
+                    row.get("s").and_then(Json::as_str),
+                    row.get("k").and_then(Json::as_str),
+                ) else {
                     continue;
                 };
-                if *source == self.source {
+                if source == self.source {
                     // A node that changed label is here twice until the old one is
                     // removed. Relationships belong on the one this sync wrote.
                     let current = kid.strip_prefix(&prefix).and_then(|id| self.labels.get(id));
                     if current == Some(&label) || !index.contains_key(kid) {
-                        index.insert(kid.clone(), (*id, label.clone()));
+                        index.insert(kid.to_string(), (id, label.clone()));
                     }
                 }
             }
@@ -618,15 +624,16 @@ impl<'g> Merger<'g> {
                 self.page
             );
             for row in self.pages(&query)? {
-                let (Some(Value::Int(id)), Some(Value::String(source)), Some(Value::String(kid))) = (row.get("i"), row.get("s"), row.get("k")) else {
+                let (Some(id), Some(source), Some(kid)) = (
+                    row.get("i").and_then(Json::as_i64),
+                    row.get("s").and_then(Json::as_str),
+                    row.get("k").and_then(Json::as_str),
+                ) else {
                     continue;
                 };
-                if *source == self.source {
-                    let hash = match row.get("h") {
-                        Some(Value::String(hash)) => Some(hash.clone()),
-                        _ => None,
-                    };
-                    written.insert((label.clone(), kid.clone()), WrittenNode { id: Some(*id), hash });
+                if source == self.source {
+                    let hash = row.get("h").and_then(Json::as_str).map(String::from);
+                    written.insert((label.clone(), kid.to_string()), WrittenNode { id: Some(id), hash });
                 }
             }
         }
@@ -678,15 +685,15 @@ impl<'g> Merger<'g> {
             }
             let id = old.and_then(|old| old.id);
             written.insert(key, WrittenNode { id, hash: Some(hash.clone()) });
-            set.insert(KEYS_PROPERTY.into(), Value::String(set.keys().cloned().collect::<Vec<_>>().join(",")));
-            set.insert(HASH_PROPERTY.into(), Value::String(hash));
-            set.insert(SOURCE_PROPERTY.into(), Value::String(self.source.clone()));
-            set.insert(PLUGIN_PROPERTY.into(), Value::String(self.plugin.clone()));
-            set.insert(SYNCED_AT_PROPERTY.into(), Value::Int(self.synced_at));
+            set.insert(KEYS_PROPERTY.into(), PropValue::String(set.keys().cloned().collect::<Vec<_>>().join(",")));
+            set.insert(HASH_PROPERTY.into(), PropValue::String(hash));
+            set.insert(SOURCE_PROPERTY.into(), PropValue::String(self.source.clone()));
+            set.insert(PLUGIN_PROPERTY.into(), PropValue::String(self.plugin.clone()));
+            set.insert(SYNCED_AT_PROPERTY.into(), PropValue::Int(self.synced_at));
             upserts.push(NodeUpsert {
                 label: node.label.clone(),
                 id,
-                key: (ID_PROPERTY.into(), Value::String(kid)),
+                key: (ID_PROPERTY.into(), PropValue::String(kid)),
                 set,
             });
         }
@@ -698,7 +705,7 @@ impl<'g> Merger<'g> {
         for label in upserts.iter().map(|n| n.label.clone()).collect::<BTreeSet<_>>() {
             if self.indexed_labels.insert(label.clone()) {
                 // Ignored when it exists; makes the merge on khonsu_id a lookup.
-                indexes.push((format!("CREATE INDEX ON :{}({ID_PROPERTY})", quote_ident(&label)), BTreeMap::new()));
+                indexes.push((format!("CREATE INDEX ON :{}({ID_PROPERTY})", quote_ident(&label)), Map::new()));
             }
         }
         if !indexes.is_empty() {
@@ -730,16 +737,10 @@ impl<'g> Merger<'g> {
         let mut owned: HashMap<i64, Option<String>> = HashMap::new();
         for (label, ids) in by_label {
             let query = format!("MATCH (n:{}) WHERE id(n) IN $ids RETURN id(n) AS i, n.{KEYS_PROPERTY} AS p", quote_ident(&label));
-            let params = BTreeMap::from([("ids".to_string(), Value::List(ids.into_iter().map(Value::Int).collect()))]);
+            let params = Map::from_iter([("ids".to_string(), json!(ids))]);
             for row in self.graph.raw_cypher_named(&query, &params)? {
-                if let Some(Value::Int(id)) = row.get("i") {
-                    owned.insert(
-                        *id,
-                        match row.get("p") {
-                            Some(Value::String(keys)) => Some(keys.clone()),
-                            _ => None,
-                        },
-                    );
+                if let Some(id) = row.get("i").and_then(Json::as_i64) {
+                    owned.insert(id, row.get("p").and_then(Json::as_str).map(String::from));
                 }
             }
         }
@@ -752,7 +753,7 @@ impl<'g> Merger<'g> {
             };
             for key in keys.split(',').filter(|key| !key.is_empty()) {
                 if !upsert.set.contains_key(key) {
-                    upsert.set.insert(key.to_string(), Value::Null);
+                    upsert.set.insert(key.to_string(), PropValue::Null);
                     self.stats.properties_removed += 1;
                 }
             }
@@ -771,11 +772,11 @@ impl<'g> Merger<'g> {
             return Ok(None);
         };
         let mut properties = user_properties(&edge.properties);
-        properties.insert(HASH_PROPERTY.into(), Value::String(properties_hash(&properties)));
-        properties.insert(ID_PROPERTY.into(), Value::String(self.scoped(&edge.id)));
-        properties.insert(SOURCE_PROPERTY.into(), Value::String(self.source.clone()));
-        properties.insert(PLUGIN_PROPERTY.into(), Value::String(self.plugin.clone()));
-        properties.insert(SYNCED_AT_PROPERTY.into(), Value::Int(self.synced_at));
+        properties.insert(HASH_PROPERTY.into(), PropValue::String(properties_hash(&properties)));
+        properties.insert(ID_PROPERTY.into(), PropValue::String(self.scoped(&edge.id)));
+        properties.insert(SOURCE_PROPERTY.into(), PropValue::String(self.source.clone()));
+        properties.insert(PLUGIN_PROPERTY.into(), PropValue::String(self.plugin.clone()));
+        properties.insert(SYNCED_AT_PROPERTY.into(), PropValue::Int(self.synced_at));
         Ok(Some(RelationshipCreate {
             source_label: pattern.source_label.clone(),
             source,
@@ -832,12 +833,12 @@ pub fn next_sync_stamp(graph: &mut Graph, source: &str, now: i64) -> Result<i64,
     if graph.schema()?.labels.is_empty() {
         return Ok(now);
     }
-    let params = BTreeMap::from([("source".to_string(), Value::String(source.to_string()))]);
+    let params = Map::from_iter([("source".to_string(), json!(source))]);
     let query = format!("MATCH (n {{{SOURCE_PROPERTY}: $source}}) RETURN max(n.{SYNCED_AT_PROPERTY}) AS last");
     let rows = graph.raw_cypher(&query, &params)?;
-    Ok(match rows.first().and_then(|row| row.first()) {
-        Some(Value::Int(last)) => now.max(last + 1),
-        _ => now,
+    Ok(match rows.first().and_then(|row| row.first()).and_then(Json::as_i64) {
+        Some(last) => now.max(last + 1),
+        None => now,
     })
 }
 
@@ -861,11 +862,11 @@ pub fn property_key(key: &str) -> Option<String> {
 }
 
 /// Nested objects are stored as JSON text; lists of scalars stay lists.
-fn property_value(value: &Json) -> Value {
+fn property_value(value: &Json) -> PropValue {
     match value {
-        Json::Object(_) => Value::String(value.to_string()),
-        Json::Array(items) if items.iter().any(|i| i.is_object() || i.is_array()) => Value::String(value.to_string()),
-        other => json_to_value(other),
+        Json::Object(_) => PropValue::String(value.to_string()),
+        Json::Array(items) if items.iter().any(|i| i.is_object() || i.is_array()) => PropValue::String(value.to_string()),
+        other => PropValue::from_json(other),
     }
 }
 

@@ -127,10 +127,7 @@ impl KhonsuApp {
     /// A message from a `khonsu` command that the views answer.
     fn answer(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) -> serde_json::Value {
         match message {
-            Message::Presence(update) => {
-                self.workspace.update(cx, |ws, cx| ws.apply_presence(&update, cx));
-                json!({})
-            }
+            Message::Presence(_) => json!({}),
             Message::State(request) => {
                 let state = self.state.read(cx);
                 let graph = state.graph.clone();

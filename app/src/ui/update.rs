@@ -258,8 +258,8 @@ fn install_target() -> Option<PathBuf> {
 
 /// Where downloaded releases are unpacked.
 fn updates_dir() -> anyhow::Result<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "KhonsuGraph").ok_or_else(|| anyhow::anyhow!("no cache directory"))?;
-    Ok(dirs.cache_dir().join("updates"))
+    let cache = dirs::cache_dir().ok_or_else(|| anyhow::anyhow!("no cache directory"))?;
+    Ok(cache.join("KhonsuGraph").join("updates"))
 }
 
 /// Download `asset` of release `tag`, check it, and unpack what replaces

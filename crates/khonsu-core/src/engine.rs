@@ -3,7 +3,7 @@
 //! Keeping engine access here means a HawDB upgrade touches one file.
 
 use crate::lock::{self, LockError, LockOwner, ReaderLock, WriterLock};
-use crate::result::{json_params, value_to_json, GraphCollector, GraphData, QueryResult};
+use crate::result::{GraphCollector, GraphData, QueryResult};
 use crate::schema::{self, GraphSchema};
 use hawdb::store::{GraphMutation, KernelWriteBatch, MatchedRelationshipCreate, NodeSetAssignment, NodeSetValue, PropertyFilter};
 use hawdb::{Database, DatabaseConfig, HawDBError, RecoveryMode, Value};
@@ -20,14 +20,56 @@ const KERNEL_BATCH: usize = 1000;
 /// the engine's default session policy has no row-count limit.
 const MAX_READ_RESULT_ROWS: usize = 100_000;
 
+/// A property value written to or read back for merging, kept independent of
+/// HawDB's internal value enum so engine upgrades stay inside this module and
+/// `Debug`-based property hashes remain stable.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PropValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+    List(Vec<PropValue>),
+    Map(BTreeMap<String, PropValue>),
+}
+
+impl PropValue {
+    pub(crate) fn from_json(json: &Json) -> Self {
+        match json {
+            Json::Null => Self::Null,
+            Json::Bool(b) => Self::Bool(*b),
+            Json::Number(n) => match n.as_i64() {
+                Some(i) => Self::Int(i),
+                None => Self::Float(n.as_f64().unwrap_or(f64::NAN)),
+            },
+            Json::String(s) => Self::String(s.clone()),
+            Json::Array(items) => Self::List(items.iter().map(Self::from_json).collect()),
+            Json::Object(map) => Self::Map(map.iter().map(|(k, v)| (k.clone(), Self::from_json(v))).collect()),
+        }
+    }
+
+    fn to_hawdb(&self) -> Value {
+        match self {
+            Self::Null => Value::Null,
+            Self::Bool(b) => Value::Bool(*b),
+            Self::Int(i) => Value::Int(*i),
+            Self::Float(f) => Value::Float(*f),
+            Self::String(s) => Value::String(s.clone()),
+            Self::List(items) => Value::List(items.iter().map(Self::to_hawdb).collect()),
+            Self::Map(map) => Value::Map(map.iter().map(|(k, v)| (k.clone(), v.to_hawdb())).collect()),
+        }
+    }
+}
+
 /// A node to upsert: its label, the key it is matched on, and the properties
 /// to set whether it was created or found.
 pub(crate) struct NodeUpsert {
     pub label: String,
     /// Its internal ID, if it's known to exist.
     pub id: Option<i64>,
-    pub key: (String, Value),
-    pub set: BTreeMap<String, Value>,
+    pub key: (String, PropValue),
+    pub set: BTreeMap<String, PropValue>,
 }
 
 /// A relationship to create between two nodes known by internal ID.
@@ -37,7 +79,7 @@ pub(crate) struct RelationshipCreate {
     pub rel_type: String,
     pub target_label: String,
     pub target: i64,
-    pub properties: BTreeMap<String, Value>,
+    pub properties: BTreeMap<String, PropValue>,
 }
 
 /// A file every HawDB project directory contains once created.
@@ -510,36 +552,36 @@ impl Graph {
         Ok(data)
     }
 
-    /// Runs a parameterized Cypher statement that reads and returns raw rows.
+    /// Runs a parameterized Cypher statement that reads and returns JSON rows.
     /// Walks, evidence, saved investigations and analyses build their text
     /// from names that come from outside (a relationship type on a command
     /// line, a label a plugin asked for), so it runs in a read transaction:
     /// whatever the text says, it cannot write.
-    pub(crate) fn raw_cypher(&mut self, text: &str, params: &BTreeMap<String, Value>) -> Result<Vec<Vec<Value>>, QueryError> {
-        let output = self.db.begin_read_transaction()?.query_with_params(text, params)?;
-        Ok(output.value_rows().map(|row| row.to_vec()).collect())
+    pub(crate) fn raw_cypher(&mut self, text: &str, params: &Map<String, Json>) -> Result<Vec<Vec<Json>>, QueryError> {
+        let output = self.db.begin_read_transaction()?.query_with_params(text, &json_params(params))?;
+        Ok(output.value_rows().map(|row| row.iter().map(value_to_json).collect()).collect())
     }
 
-    /// Runs a parameterized Cypher statement and returns rows keyed by column
-    /// name: HawDB sorts Cypher columns by name, not in `RETURN` order. The
-    /// merge writer pages through a graph with this, so it keeps the
+    /// Runs a parameterized Cypher statement and returns JSON rows keyed by
+    /// column name: HawDB sorts Cypher columns by name, not in `RETURN` order.
+    /// The merge writer pages through a graph with this, so it keeps the
     /// database's plan cache, which a read transaction would not.
-    pub(crate) fn raw_cypher_named(&mut self, text: &str, params: &BTreeMap<String, Value>) -> Result<Vec<BTreeMap<String, Value>>, QueryError> {
-        let output = self.db.query_with_params(text, params)?;
+    pub(crate) fn raw_cypher_named(&mut self, text: &str, params: &Map<String, Json>) -> Result<Vec<Map<String, Json>>, QueryError> {
+        let output = self.db.query_with_params(text, &json_params(params))?;
         let columns: Vec<String> = output.schema().columns().iter().map(|c| c.to_string()).collect();
         Ok(output
             .value_rows()
-            .map(|row| columns.iter().cloned().zip(row.iter().cloned()).collect())
+            .map(|row| columns.iter().cloned().zip(row.iter().map(value_to_json)).collect())
             .collect())
     }
 
-    /// Runs SQL that reads and returns rows keyed by column name.
-    pub(crate) fn raw_sql(&mut self, text: &str) -> Result<Vec<BTreeMap<String, Value>>, QueryError> {
+    /// Runs SQL that reads and returns JSON rows keyed by column name.
+    pub(crate) fn raw_sql(&mut self, text: &str) -> Result<Vec<Map<String, Json>>, QueryError> {
         let output = self.db.begin_read_transaction()?.query_sql(text)?;
         let columns: Vec<String> = output.schema().columns().iter().map(|c| c.to_string()).collect();
         Ok(output
             .value_rows()
-            .map(|row| columns.iter().cloned().zip(row.iter().cloned()).collect())
+            .map(|row| columns.iter().cloned().zip(row.iter().map(value_to_json)).collect())
             .collect())
     }
 
@@ -557,7 +599,7 @@ impl Graph {
                         .iter()
                         .map(|(property, value)| NodeSetAssignment {
                             property: property.clone(),
-                            value: NodeSetValue::Value(value.clone()),
+                            value: NodeSetValue::Value(value.to_hawdb()),
                         })
                         .collect();
                     // By ID where it's known. A MERGE on a graph of 100,000 nodes has
@@ -570,7 +612,7 @@ impl Graph {
                         },
                         None => GraphMutation::MergeNode {
                             label: node.label.clone(),
-                            match_properties: BTreeMap::from([(node.key.0.clone(), node.key.1.clone())]),
+                            match_properties: BTreeMap::from([(node.key.0.clone(), node.key.1.to_hawdb())]),
                             on_create_properties: BTreeMap::new(),
                             on_match_assignments: Vec::new(),
                             post_merge_assignments: assignments,
@@ -597,7 +639,7 @@ impl Graph {
                         source_label: rel.source_label.clone(),
                         source_filter: Some(PropertyFilter::IdEq { value: Value::Int(rel.source) }),
                         rel_type: rel.rel_type.clone(),
-                        rel_properties: rel.properties.clone(),
+                        rel_properties: rel.properties.iter().map(|(k, v)| (k.clone(), v.to_hawdb())).collect(),
                         target_label: rel.target_label.clone(),
                         target_filter: Some(PropertyFilter::IdEq { value: Value::Int(rel.target) }),
                     })
@@ -664,19 +706,99 @@ impl Graph {
     }
 
     /// Runs `statements` in one transaction; nothing is written if one fails.
-    pub(crate) fn write_batch(&mut self, statements: &[(String, BTreeMap<String, Value>)]) -> Result<Vec<Vec<Vec<Value>>>, QueryError> {
+    pub(crate) fn write_batch(&mut self, statements: &[(String, Map<String, Json>)]) -> Result<Vec<Vec<Vec<Json>>>, QueryError> {
         if self.mode == AccessMode::ReadOnly {
             return Err(QueryError::new("read_only", "the graph is open read-only"));
         }
         let mut tx = self.db.begin_transaction()?;
         let mut results = Vec::with_capacity(statements.len());
         for (text, params) in statements {
-            let output = tx.query_with_params(text, params)?;
-            results.push(output.value_rows().map(|row| row.to_vec()).collect());
+            let output = tx.query_with_params(text, &json_params(params))?;
+            results.push(output.value_rows().map(|row| row.iter().map(value_to_json).collect()).collect());
         }
         tx.commit()?;
         Ok(results)
     }
+}
+
+fn value_to_json(value: &Value) -> Json {
+    match value {
+        Value::Null => Json::Null,
+        Value::Bool(b) => Json::Bool(*b),
+        Value::Int(i) => Json::from(*i),
+        Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(Json::Number)
+            // NaN and infinities have no JSON number form.
+            .unwrap_or_else(|| Json::String(f.to_string())),
+        Value::String(s) => Json::String(s.clone()),
+        // Widen through the shortest f32 decimal so 0.1 stays 0.1, not 0.10000000149011612.
+        Value::Vector(vector) => Json::Array(
+            vector
+                .as_ref()
+                .coordinates()
+                .map(|coordinate| Json::from(coordinate.to_string().parse::<f64>().unwrap_or(f64::from(coordinate))))
+                .collect(),
+        ),
+        Value::Binary(bytes) => {
+            let mut hex = String::with_capacity(2 + bytes.len() * 2);
+            hex.push_str("\\x");
+            for byte in bytes {
+                hex.push_str(&format!("{byte:02x}"));
+            }
+            Json::String(hex)
+        }
+        Value::Uuid(uuid) => Json::String(uuid.to_string()),
+        Value::List(items) => Json::Array(items.iter().map(value_to_json).collect()),
+        Value::Map(map) => {
+            // A node or relationship. HawDB has no way to take a property off
+            // one, and keeps a property set to null as a null; in a property
+            // graph that is a property it no longer has, so it is not listed.
+            let record = map.contains_key("_id");
+            Json::Object(map.iter().filter(|(_, v)| !(record && matches!(v, Value::Null))).map(|(k, v)| (k.clone(), value_to_json(v))).collect())
+        }
+        // JSON has no temporal type; HawDB prints these in ISO 8601.
+        Value::Date(_) | Value::LocalTime(_) | Value::LocalDateTime(_) | Value::DateTime(_) | Value::Duration(_) => {
+            Json::String(value.to_string())
+        }
+        // SQL literals, DECIMAL columns and their sums are exact decimals since
+        // 0.25. A number keeps them chartable; one that a double cannot hold
+        // exactly stays text, rather than losing digits without a word.
+        Value::Decimal(decimal) => {
+            let text = decimal.to_string();
+            text.parse::<f64>()
+                .ok()
+                .filter(|float| float.is_finite() && same_decimal(decimal, &float.to_string()))
+                .and_then(serde_json::Number::from_f64)
+                .map(Json::Number)
+                .unwrap_or(Json::String(text))
+        }
+    }
+}
+
+/// Whether `text` parses to the same number as `decimal`; HawDB compares
+/// decimals by value, so 25.00 and 25 are the same.
+fn same_decimal<D: std::str::FromStr + PartialEq>(decimal: &D, text: &str) -> bool {
+    text.parse::<D>().is_ok_and(|parsed| parsed == *decimal)
+}
+
+/// Converts a JSON parameter into a HawDB value. Integral numbers become
+/// `Int`, other numbers `Float`.
+fn json_to_value(json: &Json) -> Value {
+    match json {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => match n.as_i64() {
+            Some(i) => Value::Int(i),
+            None => Value::Float(n.as_f64().unwrap_or(f64::NAN)),
+        },
+        Json::String(s) => Value::String(s.clone()),
+        Json::Array(items) => Value::List(items.iter().map(json_to_value).collect()),
+        Json::Object(map) => Value::Map(map.iter().map(|(k, v)| (k.clone(), json_to_value(v))).collect()),
+    }
+}
+
+fn json_params(params: &Map<String, Json>) -> BTreeMap<String, Value> {
+    params.iter().map(|(k, v)| (k.clone(), json_to_value(v))).collect()
 }
 
 /// SQL takes `$1, $2, ...`; parameters are given as `{"1": .., "2": ..}`.
@@ -843,5 +965,84 @@ mod tests {
         let mut graph = Graph::open(&path, AccessMode::ReadOnly, "test").unwrap();
         let found = graph.run(Language::Cypher, "MATCH (p:Person) RETURN p.name", &params, QueryOptions::default()).unwrap();
         assert_eq!(found.rows.len(), 1);
+    }
+
+    #[test]
+    fn a_property_set_to_null_is_not_one_the_record_has() {
+        let node = Value::Map(BTreeMap::from([
+            ("_id".to_string(), Value::Int(1)),
+            ("labels".to_string(), Value::List(vec![Value::String("Host".into())])),
+            ("name".to_string(), Value::String("web".into())),
+            ("region".to_string(), Value::Null),
+        ]));
+        assert_eq!(value_to_json(&node), serde_json::json!({"_id": 1, "labels": ["Host"], "name": "web"}));
+        // A map someone returned keeps what they put in it.
+        let map = Value::Map(BTreeMap::from([("region".to_string(), Value::Null)]));
+        assert_eq!(value_to_json(&map), serde_json::json!({"region": null}));
+    }
+
+    #[test]
+    fn values_round_trip_through_json() {
+        let value = Value::Map(BTreeMap::from([
+            ("n".to_string(), Value::Int(3)),
+            ("f".to_string(), Value::Float(1.5)),
+            ("l".to_string(), Value::List(vec![Value::Bool(true), Value::Null])),
+        ]));
+        assert_eq!(json_to_value(&value_to_json(&value)), value);
+        assert_eq!(value_to_json(&Value::Binary(vec![0xab, 1])), serde_json::json!("\\xab01"));
+    }
+
+    #[test]
+    fn prop_value_debug_matches_hawdb_value_debug() {
+        let sample = serde_json::json!({
+            "b": true,
+            "f": 1.5,
+            "i": 42,
+            "l": ["a", 2, null],
+            "n": null,
+            "s": "web",
+        });
+        let prop_map: BTreeMap<String, PropValue> = sample
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), PropValue::from_json(v)))
+            .collect();
+        let hawdb_map: BTreeMap<String, Value> = prop_map
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_hawdb()))
+            .collect();
+        assert_eq!(format!("{prop_map:?}"), format!("{hawdb_map:?}"));
+    }
+
+    #[test]
+    fn decimals_are_numbers_unless_a_double_would_lose_digits() {
+        let decimal = |text: &str| match text.parse() {
+            Ok(decimal) => Value::Decimal(decimal),
+            Err(_) => panic!("not a decimal: {text}"),
+        };
+        assert_eq!(value_to_json(&decimal("19.99")), serde_json::json!(19.99));
+        assert_eq!(value_to_json(&decimal("25.00")), serde_json::json!(25.0));
+        assert_eq!(value_to_json(&decimal("-0.3")), serde_json::json!(-0.3));
+        assert_eq!(value_to_json(&decimal("9007199254740993.0100")), serde_json::json!("9007199254740993.0100"));
+        assert_eq!(value_to_json(&decimal("0.12345678901234567890")), serde_json::json!("0.12345678901234567890"));
+    }
+
+    #[test]
+    fn temporal_values_are_iso_8601_strings() {
+        use hawdb::temporal::{
+            parse_date, parse_datetime, parse_local_datetime, parse_local_time, Duration, SignedDuration,
+        };
+
+        let date = parse_date("2026-10-30").unwrap();
+        let time = parse_local_time("12:34:56").unwrap();
+        let local = parse_local_datetime("2026-10-30T12:34:56").unwrap();
+        let zoned = parse_datetime("2026-10-30T12:34:56+01:00").unwrap();
+        assert_eq!(value_to_json(&Value::Date(date)), serde_json::json!("2026-10-30"));
+        assert_eq!(value_to_json(&Value::LocalTime(time)), serde_json::json!("12:34:56"));
+        assert_eq!(value_to_json(&Value::LocalDateTime(local)), serde_json::json!("2026-10-30T12:34:56"));
+        assert_eq!(value_to_json(&Value::DateTime(zoned)), serde_json::json!("2026-10-30T12:34:56+01:00"));
+        let duration = Value::duration(Duration::new(14, 3, SignedDuration::hours(5)).unwrap());
+        assert_eq!(value_to_json(&duration), serde_json::json!("P1Y2M3DT5H"));
     }
 }

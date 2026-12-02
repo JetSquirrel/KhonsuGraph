@@ -467,9 +467,7 @@ impl ResultsPanel {
 }
 
 fn dirs_home() -> std::path::PathBuf {
-    directories::UserDirs::new()
-        .and_then(|d| d.download_dir().map(|p| p.to_path_buf()))
-        .unwrap_or_else(std::env::temp_dir)
+    dirs::download_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 fn render_error(error: &QueryError, cx: &App) -> impl IntoElement {

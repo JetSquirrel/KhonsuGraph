@@ -4,6 +4,8 @@ description = "KhonsuGraph engine access, plugin host and settings shared by the
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 hawdb.workspace = true
@@ -13,10 +15,10 @@ thiserror.workspace = true
 dirs.workspace = true
 khonsu-plugin-protocol.workspace = true
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
-sha2 = "0.10"
+zip.workspace = true
+sha2.workspace = true
 # Only a marketplace given as a URL is fetched; see docs/marketplace.md.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

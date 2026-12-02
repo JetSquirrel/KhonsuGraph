@@ -134,7 +134,7 @@ impl GraphForm {
         let recent = self.state.read(cx).recent.clone();
         cx.spawn_in(window, async move |this, cx| {
             let found = smol::unblock(move || {
-                let home = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+                let home = dirs::home_dir();
                 location::suggest_location(&recent, home.as_deref(), crate::db::PROGRAM)
             })
             .await;

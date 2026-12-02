@@ -91,7 +91,7 @@ These are written down so that nobody reads an empty result as proof:
   chosen fields, not the API call each came from.
 
 - **An exposure finding is not reachability.** It says what configuration allows.
-  [The rules](exposure-rules.md) list what they do not read.
+  [The rules](https://github.com/JetSquirrel/khonsugraph-marketplace/tree/main/plugins/aws/README.md) list what they do not read.
 
 
 ## Baselines

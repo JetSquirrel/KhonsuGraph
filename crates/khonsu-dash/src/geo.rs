@@ -3,7 +3,7 @@
 /// The latitude and longitude columns names alone suggest, as `detect` finds
 /// them but without the values to check: what `ducklocal check` can say about
 /// a `map` plot that leaves `lat` or `lng` out.
-pub fn guess_coordinate_columns<'a>(
+pub(crate) fn guess_coordinate_columns<'a>(
     names: impl Iterator<Item = &'a str> + Clone,
 ) -> (Option<usize>, Option<usize>) {
     let lat = names.clone().position(is_lat_name);
@@ -41,13 +41,13 @@ fn name_words(name: &str) -> Vec<String> {
     words
 }
 
-pub fn is_lat_name(name: &str) -> bool {
+fn is_lat_name(name: &str) -> bool {
     name_words(name)
         .iter()
         .any(|w| matches!(w.as_str(), "lat" | "latitude" | "纬度"))
 }
 
-pub fn is_lng_name(name: &str) -> bool {
+fn is_lng_name(name: &str) -> bool {
     name_words(name)
         .iter()
         .any(|w| matches!(w.as_str(), "lng" | "lon" | "long" | "longitude" | "经度"))
