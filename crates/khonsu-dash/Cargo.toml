@@ -4,6 +4,8 @@ description = "KhonsuGraph .dash dashboards: parse, validate, filter and check, 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }

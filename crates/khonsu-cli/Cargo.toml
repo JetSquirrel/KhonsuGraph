@@ -4,6 +4,8 @@ description = "Windowless JSON CLI for KhonsuGraph, built for agents and scripts
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 # A library: the app is the `khonsu` command too (see app/src/main.rs).
 [lib]

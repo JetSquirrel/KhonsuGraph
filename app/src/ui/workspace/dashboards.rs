@@ -83,10 +83,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Agent presence UI has been removed; keep a no-op handler for the
-    /// legacy IPC message until Stage 2 retires `Message::Presence`.
-    pub fn apply_presence(&mut self, _update: &khonsu_dash::presence::Update, _cx: &mut Context<Self>) {}
-
     pub(super) fn save_active_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(host) = self.tabs.get(self.active).and_then(WorkspaceTab::as_dashboard).map(|t| t.host.clone()) else {
             return;

@@ -12,12 +12,11 @@ use crate::evidence::{self, Field, PathEvidence, SourceCoverage};
 use crate::explore::{Direction, Exploration, ExploreRequest, Hop, DEFAULT_MAX_EDGES, DEFAULT_MAX_NODES};
 use crate::merge::{HASH_PROPERTY, ID_PROPERTY, KEYS_PROPERTY, PLUGIN_PROPERTY, SOURCE_PROPERTY, SYNCED_AT_PROPERTY};
 use crate::protocol::HopRef;
-use crate::result::{value_to_json, GraphCollector, GraphData, GraphNode};
+use crate::result::{GraphCollector, GraphData, GraphNode};
 use crate::settings::{RunStatus, Source};
 use crate::util::unix_now;
-use hawdb::Value;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value as Json};
+use serde_json::{json, Map, Value as Json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -234,8 +233,8 @@ pub struct Reopened {
 impl Graph {
     /// The fingerprint of everything in the graph.
     pub fn fingerprint(&mut self) -> Result<Fingerprint, QueryError> {
-        let params = BTreeMap::new();
-        let count = |rows: Vec<Vec<Value>>| rows.first().and_then(|row| row.first()).map(value_to_json).and_then(|value| value.as_u64()).unwrap_or(0);
+        let params = Map::new();
+        let count = |rows: Vec<Vec<Json>>| rows.first().and_then(|row| row.first()).and_then(Json::as_u64).unwrap_or(0);
         let nodes = count(self.raw_cypher("MATCH (n) RETURN count(n) AS c", &params)?);
         let relationships = count(self.raw_cypher("MATCH ()-[r]->() RETURN count(r) AS c", &params)?);
         if nodes as usize > MAX_HASHED_RECORDS || relationships as usize > MAX_HASHED_RECORDS {
@@ -271,13 +270,13 @@ impl Graph {
         ] {
             let mut from = 0_i64;
             loop {
-                let params = BTreeMap::from([("from".to_string(), Value::Int(from)), ("page".to_string(), Value::Int(page as i64))]);
+                let params = Map::from_iter([("from".to_string(), json!(from)), ("page".to_string(), json!(page as i64))]);
                 let rows = self.raw_cypher_named(text, &params)?;
                 for row in &rows {
                     if let Some(record) = row.get(column) {
-                        collector.visit(&value_to_json(record));
+                        collector.visit(record);
                     }
-                    if let Some(key) = row.get("k").map(value_to_json).and_then(|key| key.as_i64()) {
+                    if let Some(key) = row.get("k").and_then(Json::as_i64) {
                         from = from.max(key + 1);
                     }
                 }
@@ -447,20 +446,19 @@ impl Graph {
         for (at, hop) in refs.iter().enumerate() {
             let (text, id) = if let Some(number) = hop.edge.strip_prefix("rel-internal:") {
                 let Ok(number) = number.parse::<i64>() else { return Ok(None) };
-                ("MATCH (a)-[r]->(b) WHERE id(r) = $id RETURN a, r, b LIMIT 1", Value::Int(number))
+                ("MATCH (a)-[r]->(b) WHERE id(r) = $id RETURN a, r, b LIMIT 1", json!(number))
             } else if let Some(stable) = hop.edge.strip_prefix("rel:") {
-                ("MATCH (a)-[r]->(b) WHERE r.khonsu_id = $id RETURN a, r, b LIMIT 1", Value::String(stable.into()))
+                ("MATCH (a)-[r]->(b) WHERE r.khonsu_id = $id RETURN a, r, b LIMIT 1", json!(stable))
             } else {
                 return Ok(None);
             };
-            let params = BTreeMap::from([("id".to_string(), id)]);
+            let params = Map::from_iter([("id".to_string(), id)]);
             let rows = self.raw_cypher(text, &params)?;
             let Some(row) = rows.first() else { return Ok(None) };
             let mut one = GraphCollector::default();
             for value in row {
-                let value = value_to_json(value);
-                one.visit(&value);
-                collector.visit(&value);
+                one.visit(value);
+                collector.visit(value);
             }
             let Some(edge) = one.finish().and_then(|data| data.edges.into_iter().next()) else { return Ok(None) };
             let (from, to) = if hop.along { (edge.source, edge.target) } else { (edge.target, edge.source) };
@@ -495,9 +493,9 @@ impl Graph {
     fn resolve(&mut self, record: &RecordRef) -> Result<Option<i64>, QueryError> {
         match &record.stable_id {
             Some(stable) => {
-                let params = BTreeMap::from([("id".to_string(), Value::String(stable.clone()))]);
+                let params = Map::from_iter([("id".to_string(), json!(stable))]);
                 let rows = self.raw_cypher(&format!("MATCH (n {{{ID_PROPERTY}: $id}}) RETURN id(n) AS id LIMIT 1"), &params)?;
-                Ok(rows.first().and_then(|row| row.first()).map(value_to_json).and_then(|value| value.as_i64()))
+                Ok(rows.first().and_then(|row| row.first()).and_then(Json::as_i64))
             }
             None => {
                 let found = self.nodes_by_id(&[record.internal_id])?;

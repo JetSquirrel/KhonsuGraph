@@ -31,8 +31,7 @@ const KEPT_REPORTS: usize = 10;
 
 /// Where the log and the crash reports live: beside the settings.
 pub fn logs_dir() -> Option<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "KhonsuGraph")?;
-    Some(dirs.data_dir().join("logs"))
+    Some(khonsu_core::settings::config_dir().join("logs"))
 }
 
 /// Log to stderr as before and to the log file, then install the panic hook.

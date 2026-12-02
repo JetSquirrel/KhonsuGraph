@@ -4,6 +4,8 @@ description = "KhonsuGraph desktop app: a local-first workbench for HawDB graphs
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 # Pinned to the release gpui-graph builds against: both must share GPUI and gpui-base theme types.
@@ -16,17 +18,17 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 smol = "2"
-directories = "6"
+dirs.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 khonsu-dash.workspace = true
 # The dashboard source editor speaks LSP types, as in DuckLocal.
 lsp-types = "0.97"
 # Update checks against GitHub Releases (see ui/update.rs).
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq.workspace = true
 unicode-width = "0.2"
 # Checks a downloaded update against the digest its release lists.
-sha2 = "0.10"
+sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # A CLI call borrows the console it was typed in (see windows.rs).
@@ -38,4 +40,4 @@ embed-resource = "3.0.11"
 [dev-dependencies]
 gpui-kit = { version = "=0.11.0", features = ["test-support"] }
 tempfile.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true

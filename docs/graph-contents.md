@@ -9,8 +9,8 @@ A graph holds the records its data sources wrote, and anything that can be
 worked out again from those sources and from files KhonsuGraph keeps. Nothing
 else.
 
-HawDB has changed its storage format without a migration three times so far
-(0.12, 0.19, 0.25), and each time the graph was made again from its sources with
+HawDB has changed its storage format without a migration four times so far
+(0.12, 0.19, 0.25, 0.31), and each time the graph was made again from its sources with
 `khonsu graph rebuild`. Whatever was only in the graph was lost. So what a person or
 an agent decides about the data lives in a file, not in the graph:
 
@@ -18,9 +18,9 @@ an agent decides about the data lives in a file, not in the graph:
 |---|---|
 | Records from a data source | The graph, owned by that source (`khonsu_source`, `khonsu_keys`; see `crates/khonsu-core/src/merge.rs`) |
 | A walk and path someone is following | A saved investigation (`.investigation`) |
-| A template run, its findings, hypotheses, conclusions and reviews | A report (`.report.json`) |
+| A template run and its findings | A report (`.report.json`) |
 | What the graph held at a moment | A snapshot |
-| Definitions of what records mean, and decisions such as "these two accounts are one" | Files (planned), applied to the graph by a step that runs after each sync, so a rebuild applies them again |
+| Definitions of what records mean | Ontology and mapping files (`*.ontology.json`, `*.mapping.json`; see [ontology](ontology.md)) |
 
 A statement run with `khonsu query --write` is the exception the CLI allows: it
 is in no source and no file, so a rebuild doesn't carry it over. Each one is
