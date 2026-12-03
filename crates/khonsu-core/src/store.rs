@@ -207,8 +207,16 @@ mod tests {
 
     /// Eight writers, each adding its own keys by read-modify-write, while a
     /// reader keeps reading: no change is lost and no read sees half a file.
+    ///
+    /// The load is kept small on purpose. On Windows a read in progress makes
+    /// the rename into place wait (see [`retry_denied`]) while its writer holds
+    /// the lock, and fsync there is slow: a reader that never pauses, with
+    /// enough writes queued, can keep one writer waiting past [`LOCK_WAIT`].
+    /// That is the test's own pile-up, not a lost change.
     #[test]
     fn concurrent_writers_lose_nothing_and_a_reader_never_sees_part_of_a_file() {
+        const WRITERS: u64 = 8;
+        const STEPS: u64 = 10;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("counts.json");
         let done = std::sync::atomic::AtomicBool::new(false);
@@ -218,14 +226,15 @@ mod tests {
                 while !done.load(Ordering::Relaxed) {
                     read::<Counts>(&path).expect("a whole file or none");
                     reads += 1;
+                    std::thread::sleep(Duration::from_millis(1));
                 }
                 reads
             });
-            let writers: Vec<_> = (0..8)
+            let writers: Vec<_> = (0..WRITERS)
                 .map(|writer| {
                     let path = &path;
                     scope.spawn(move || {
-                        for step in 0..25 {
+                        for step in 0..STEPS {
                             let _: ((), Counts) = update(path, |counts: &mut Counts| {
                                 counts.insert(format!("{writer}-{step}"), step);
                                 *counts.entry("total".into()).or_default() += 1;
@@ -252,7 +261,7 @@ mod tests {
             }
         });
         let counts = read::<Counts>(&path).unwrap().unwrap();
-        assert_eq!(counts["total"], 200);
-        assert_eq!(counts.len(), 201);
+        assert_eq!(counts["total"], WRITERS * STEPS);
+        assert_eq!(counts.len() as u64, WRITERS * STEPS + 1);
     }
 }
