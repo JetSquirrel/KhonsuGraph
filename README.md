@@ -133,8 +133,9 @@ for earlier database compatibility checks.
 - Cypher `sum()`, list functions (`size`, `head`, `range`, indexing, slices)
   and list comprehensions work since 0.21–0.22; `shortestPath`, temporal types
   and `toString`-style conversions by 0.24. Dates and times come back as ISO
-  8601 strings. `labels()`, path variables outside `shortestPath` and string
-  concatenation still fail, and SQL still refuses `WHERE true`. So an
+  8601 strings. By 0.41, `labels(n)`, `reduce` and string concatenation with
+  `+` work; `keys()`, `properties()`, `toLower`/`toUpper` and path variables
+  outside `shortestPath` still fail, and SQL still refuses `WHERE true`. So an
   unpicked dashboard filter is `true` in Cypher, and in SQL
   `("col" IS NULL OR "col" IS NOT NULL)` on the column a pick compares:
   true for every row either way, as DuckLocal's `TRUE`.
