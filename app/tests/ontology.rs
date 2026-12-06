@@ -80,7 +80,7 @@ fn the_library_loads_the_pack_and_describes_a_concept() {
     let out = env.ok(&["graph", "ontology", "describe", "--brief", "--ontology", &pack]);
     assert!(out.get("problems").is_none(), "{out}");
     let ids: Vec<&str> = out["ontology_versions"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["khonsu-core", "attack", "security-example"]);
+    assert_eq!(ids, ["khonsu-core", "attack", "endpoint", "security-example"]);
 
     let out = env.ok(&["graph", "ontology", "describe", "--concept", "device", "--ontology", &pack]);
     assert_eq!(out["concept"]["name"], "Device");
@@ -145,6 +145,15 @@ fn path_gives_declared_routes_and_cypher_over_the_graph() {
 
     let (code, _) = env.khonsu(&["graph", "ontology", "path", "--from", "Technique", "--to", "Device", "--max-hops", "9"]);
     assert_eq!(code, 2);
+
+    // Words for one concept are read as it, and a graph path names the draft mappings it walks.
+    let out = env.ok(&["graph", "ontology", "path", "--from", "users", "--to", "host", "-d", text(&db), "--ontology", &pack]);
+    assert_eq!((out["from"].as_str(), out["to"].as_str()), (Some("Account"), Some("Device")), "{out}");
+    assert_eq!(out["graph"]["paths"][0]["pattern"], "(a:User)-[:STARTED]->(:Process)-[:RAN_ON]->(b:Host)");
+    let drafts: Vec<&str> = out["drafts"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
+    for wanted in ["mapping:label:User", "mapping:label:Host", "mapping:type:STARTED", "mapping:type:RAN_ON"] {
+        assert!(drafts.contains(&wanted), "{wanted} in {drafts:?}");
+    }
 }
 
 #[test]

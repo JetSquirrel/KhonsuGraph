@@ -69,9 +69,14 @@ In this order, the first copy of an ID winning:
 
 A file that can't be used, a duplicate name, a reference to a concept nobody
 declares, or a cycle in `extends` is reported under `problems` and left out;
-the rest still loads.
+the rest still loads. Two things load but are reported too, since they read
+two ways: a label or type that mappings give different meanings (it is read as
+all of them), and a synonym that is another definition's name (the word means
+the definition it names).
 
-The security example's ATT&CK pack and mapping are in
+The security example's packs (ATT&CK, and `endpoint` for what Sysmon records
+between processes) and its mapping, which covers every label and type of that
+graph, are in
 [`examples/security/ontology`](../examples/security/ontology).
 
 ## Commands
@@ -90,7 +95,11 @@ khonsu graph ontology path --from CONCEPT --to CONCEPT [--max-hops 4] [-d DIR] [
   mapped but absent.
 - **resolve** says what words mean: a concept or relationship by name or
   synonym, or a label or type a mapping gives a meaning, with the labels and
-  types that hold it. A word that means nothing gets `suggestions`.
+  types that hold it. Case, spaces, `-` and `_` don't matter. A word that is a definition's
+  name, or a mapped label or type, means that, and another definition's synonym
+  spelled the same is dropped. A plural that matches nothing is read as its
+  singular (`accounts`, `ip addresses`), and the match carries `singular`. A
+  word that means nothing gets `suggestions`.
 - **check** says, for each thing a question is about, whether the graph holds
   records of it. A term is `missing` as `unknown_term` (the library doesn't know
   the word), `no_mapping` (no label is mapped to it) or `not_in_graph` (the
@@ -99,8 +108,14 @@ khonsu graph ontology path --from CONCEPT --to CONCEPT [--max-hops 4] [-d DIR] [
 - **path** gives the fewest-hop ways from one concept to another: `declared`,
   over the relationships the ontology allows, and with `-d` `graph.paths`, over
   the `(label)-[type]->(label)` patterns the graph actually holds, each with a
-  Cypher `pattern` whose ends are `a` and `b`, ready for `MATCH`. A path is a
+  Cypher `pattern` whose ends are `a` and `b`, ready for `MATCH`; its `drafts`
+  include the mappings of the labels and types the paths walk. A path is a
   way the data connects, not proof that anything happened along it.
+
+`describe --concept`, `path --from` and `path --to` take any word that means one
+concept: `--from users --to host` is `Account` to `Device`. A word that means
+several, such as a label two mappings disagree on, exits 1 with kind
+`ambiguous` and the `candidates`.
 
 Every answer carries `ontology_versions`: the ontology and mapping files used,
 by ID, revision and origin.
@@ -116,7 +131,12 @@ With `--semantic`, a label that names a concept becomes every label in this
 graph mapped to it or to what extends it, and a relationship type that names a
 relationship becomes the types mapped to it: `(d:Device)` becomes
 `(d:Host:Server)` and `[:runs_on]` becomes `[:EXEC_ON|RAN_ON]` (HawDB reads both
-as "any of"). Labels and types the graph has are left as written. A concept
+as "any of"). Labels and types the graph has are left as written, even when
+they share a concept's name, unless a mapping says that label is that concept:
+the ICIJ Offshore Leaks graph has an `Entity` label for companies, mapped to
+`Organization`, so `(e:Entity)` stays `(e:Entity)` and counts companies rather
+than every record. Each name left that way is listed under `kept` with the
+reason. A concept
 nothing in the graph holds exits 3 rather than answer with no rows. The result
 has `semantic`: the `statement` that ran, each replacement, the `drafts` used
 and `ontology_versions`. A semantic query only reads; `--write` is refused with
