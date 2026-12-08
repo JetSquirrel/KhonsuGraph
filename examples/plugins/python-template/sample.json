@@ -1,0 +1,11 @@
+{
+  "nodes": [
+    {"id": "web-1", "label": "Host", "properties": {"zone": "a", "ports": [80, 443]}},
+    {"id": "db-1", "label": "Host", "properties": {"zone": "b", "owner": null}},
+    {"id": "svc-checkout", "label": "Service", "properties": {"tier": 1}}
+  ],
+  "edges": [
+    {"source": "web-1", "target": "db-1", "type": "DEPENDS_ON"},
+    {"source": "svc-checkout", "target": "web-1", "type": "RUNS_ON", "properties": {"replicas": 3}}
+  ]
+}
