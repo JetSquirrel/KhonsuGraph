@@ -1,0 +1,9 @@
+{
+  "id": "python-template",
+  "name": "Python template",
+  "version": "0.1.0",
+  "protocol": 1,
+  "entry": ["python3", "plugin.py"],
+  "description": "A starting point for a data-source plugin in Python: fill in records()",
+  "permissions": { "read_files": true, "commands": ["python3"] }
+}
