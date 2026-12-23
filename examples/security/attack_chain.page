@@ -23,28 +23,26 @@
     },
     "tree": { "cypher": ["MATCH (a:Process)-[r:SPAWNED]->(b:Process)", "RETURN a, r, b"] },
     "credential_access": { "cypher": ["MATCH (a:Process)-[r:ACCESSED]->(b:Process)", "RETURN a, r, b"] },
-    "groups": { "cypher": ["MATCH (g:Group)-[r:USES]->(t:Technique)", "WHERE $technique", "RETURN g, r, t", "LIMIT 150"] },
+    "groups": { "cypher": ["MATCH (g:Group)-[r:USES]->(t:Technique)", "RETURN g, r, t", "LIMIT 150"] },
     "mitigations": {
       "cypher": [
         "MATCH (m:Mitigation)-[r:MITIGATES]->(t:Technique)",
-        "WHERE $technique",
         "RETURN m.name AS mitigation, t.external_id AS technique",
         "ORDER BY mitigation",
         "LIMIT 40"
       ]
     },
-    "connections": { "cypher": ["MATCH (p:Process)-[r:CONNECTED_TO]->(ip:IP)", "WHERE $process", "RETURN p, r, ip"] },
+    "connections": { "cypher": ["MATCH (p:Process)-[r:CONNECTED_TO]->(ip:IP)", "RETURN p, r, ip"] },
     "by_tactic": { "cypher": ["MATCH (t:Technique)-[r:IN_TACTIC]->(x:Tactic)", "RETURN x.name AS tactic, count(t) AS techniques", "ORDER BY techniques DESC"] }
   },
-  "filters": { "technique": { "on": "hits", "column": "technique", "match": "t.external_id" }, "process": { "on": "tree", "column": "name", "match": "p.name" } },
   "root": { "type": "column", "children": [
     {
       "id": "intro",
       "type": "text",
       "title": "From host logs to an attack chain",
       "text": [
-        "Pick a technique the logs indicate to see which known groups use it and how to mitigate it.",
-        "Pick a process on the process tree to see what it spawned and connected to."
+        "The techniques the logs indicate, the known groups that use techniques and how to mitigate them,",
+        "and what each process spawned and connected to."
       ]
     },
     { "type": "row", "children": [
@@ -57,12 +55,12 @@
       { "type": "graph", "query": "tree", "title": "Process tree", "caption": "name", "size": { "weight": 7 } }
     ] },
     { "type": "row", "children": [
-      { "type": "graph", "query": "groups", "title": "Known groups using the technique", "caption": "name", "size": { "weight": 7 } },
+      { "type": "graph", "query": "groups", "title": "Known groups and the techniques they use", "caption": "name", "size": { "weight": 7 } },
       { "type": "table", "query": "mitigations", "title": "Mitigations", "size": { "weight": 5 } }
     ] },
     { "type": "row", "children": [
       { "type": "graph", "query": "credential_access", "title": "Who opened lsass.exe", "caption": "name" },
-      { "type": "graph", "query": "connections", "title": "Network connections of the picked process", "caption": "name" }
+      { "type": "graph", "query": "connections", "title": "Network connections", "caption": "name" }
     ] },
     { "type": "table", "query": "by_tactic", "title": "ATT&CK techniques per tactic" }
   ] }

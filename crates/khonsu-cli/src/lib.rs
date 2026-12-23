@@ -181,8 +181,6 @@ enum PageCommand {
     Check(page::CheckArgs),
     /// Review threads on a page's blocks: list, reply, resolve.
     Comments(page::CommentsArgs),
-    /// Tell the running window where you are about to edit a page.
-    Presence(page::PresenceArgs),
 }
 
 #[derive(Subcommand)]
@@ -530,7 +528,6 @@ fn execute(command: Command) -> Result<Value, CliError> {
             PageCommand::New(args) => page::new(args),
             PageCommand::Check(args) => page::check(args),
             PageCommand::Comments(args) => page::comments(args),
-            PageCommand::Presence(args) => page::presence(args),
         },
         Command::Plugin { command } => run_plugin(command),
         Command::Source { command } => run_source(command),
@@ -584,10 +581,10 @@ fn run_graph(command: GraphCommand) -> Result<Value, CliError> {
             })?;
             Ok(serde_json::to_value(report).expect("report serializes"))
         }
-        GraphCommand::Link { command } => link::link(command),
         GraphCommand::Analyze(args) => analyze::analyze(args),
         GraphCommand::Explore(args) => explore::explore(args),
         GraphCommand::Evidence(args) => evidence::evidence(args),
+        GraphCommand::Link { command } => link::link(command),
         GraphCommand::Snapshot { command } => snapshot::snapshot(command),
         GraphCommand::Ontology { command } => ontology::ontology(command),
     }

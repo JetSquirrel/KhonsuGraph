@@ -1,7 +1,7 @@
 /**
  * `khonsu` commands reaching the window. Rust answers what only needs the graph (queries, checks, syncs);
  * what touches the views comes here as a `shell.remote` event and is answered with `shell.answer`: `khonsu
- * open`, `khonsu open --state`, `khonsu page presence`.
+ * open`, `khonsu open --state`.
  */
 import { isSpec } from "../page";
 import { trf } from "../i18n";
@@ -14,7 +14,6 @@ import { afterStartup, showWindow } from "./window";
 
 /** `khonsu_page::remote::Message`, the kinds the views answer. */
 export type RemoteMessage =
-  | { kind: "presence" }
   | { kind: "state"; path?: string | null; active?: boolean }
   | { kind: "open"; paths?: string[]; text?: string | null; language?: Language | null; title?: string | null; run?: boolean };
 
@@ -23,8 +22,6 @@ const isInvestigation = (path: string) => /\.investigation$/i.test(path);
 /** A message from a `khonsu` command that the views answer. */
 export async function answer(message: RemoteMessage): Promise<Json> {
   switch (message.kind) {
-    case "presence":
-      return {};
     case "state": {
       const open = graph();
       const only = message.path ?? undefined;

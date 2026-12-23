@@ -5,19 +5,18 @@
   "about": ["Service blast radius over the CSV demo in examples/csv."],
   "queries": {
     "services": { "cypher": ["MATCH (s:Service)", "RETURN s.name AS service, s.owner AS owner", "ORDER BY service"] },
-    "dependents": { "cypher": ["MATCH (a:Service)-[r:DEPENDS_ON]->(s:Service)", "WHERE $service", "RETURN a, r, s"] },
+    "dependents": { "cypher": ["MATCH (a:Service)-[r:DEPENDS_ON]->(s:Service)", "RETURN a, r, s"] },
     "hosts_per_service": { "cypher": ["MATCH (h:Host)-[r:RUNS]->(s:Service)", "RETURN s.name AS service, count(h) AS hosts"] },
     "alerts": { "cypher": "MATCH (a:Alert)-[r:FIRED_ON]->(t) RETURN a.name AS alert, t.name AS target" },
     "alert_count": { "cypher": "MATCH (a:Alert) RETURN count(a) AS alerts" }
   },
-  "filters": { "service": { "on": "services", "column": "service", "match": "s.name" } },
   "root": { "type": "column", "children": [
     { "type": "row", "children": [
       {
         "id": "intro",
         "type": "text",
         "title": "Blast radius",
-        "text": "Pick a service to see what depends on it and which alerts fired near it.",
+        "text": "Which services depend on which, the hosts that run them and the alerts that fired.",
         "size": { "weight": 9 }
       },
       { "id": "open_alerts", "type": "card", "query": "alert_count", "title": "Open alerts", "tone": "warning", "size": { "weight": 3 } }

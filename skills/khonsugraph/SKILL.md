@@ -105,11 +105,10 @@ A page is a JSON file you write from what an investigation found; the window dra
   "report": "db.report.json",
   "queries": {
     "services": { "cypher": "MATCH (s:Service) RETURN s.name AS service, s.tier AS tier ORDER BY service" },
-    "callers": { "cypher": ["MATCH (a:Service)-[r:CALLS]->(s:Service)", "WHERE $service", "RETURN a, r, s"] }
+    "callers": { "cypher": ["MATCH (a:Service)-[r:CALLS]->(s:Service {name: 'svc-db'})", "RETURN a, r, s"] }
   },
-  "filters": { "service": { "on": "services", "column": "service", "match": "s.name" } },
   "root": { "type": "column", "children": [
-    { "type": "text", "title": "svc-db takes the storefront with it", "text": "Pick a service to see what calls it." },
+    { "type": "text", "title": "svc-db takes the storefront with it", "text": "Everything that calls svc-db, and the services around it." },
     { "type": "row", "size": { "weight": 1 }, "children": [
       { "type": "findings", "title": "Findings", "size": { "px": 420 } },
       { "type": "stack", "children": [
@@ -133,7 +132,7 @@ A page is a JSON file you write from what an investigation found; the window dra
 - **`timezone`** (`"Asia/Hong_Kong"`, `"UTC"`, `"local"`, `"+08:00"`): times a query returns *with an offset* are shown in that zone. A time without one is shown as written, so have the script that makes the CSV write offsets.
 - There are no charts, functions, conditionals or other block types; say so instead of faking it.
 
-Always validate: `khonsu page check FILE --db DIR` runs every query read-only, types columns from their values (`number`, `text`, `node`, `relationship`, `list`, `map`, `mixed`, `null`), compares every block's and filter's names with the columns returned and the report's findings, and tries each filter with a real value. It exits 2 with every mistake at `file:line`, and 1 when a query fails; `warnings` names queries that return no rows, so a block that would be empty is said before anyone opens the page. Fix everything before showing the page.
+Always validate: `khonsu page check FILE --db DIR` runs every query read-only, types columns from their values (`number`, `text`, `node`, `relationship`, `list`, `map`, `mixed`, `null`), compares every block's names with the columns returned and the report's findings. It exits 2 with every mistake at `file:line`, and 1 when a query fails; `warnings` names queries that return no rows, so a block that would be empty is said before anyone opens the page. Fix everything before showing the page.
 
 Show it to the person with `khonsu open FILE` (it opens a page tab in the running window, or starts one; `--no-launch` when a window appearing unasked would be unwelcome). `khonsu open --cypher "…" --run` puts a query in a tab of its own and runs it read-only: a statement that writes is shown, not run, and the person can run it themselves.
 

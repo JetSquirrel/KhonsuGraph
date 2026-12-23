@@ -17,15 +17,14 @@
         "ORDER BY service"
       ]
     },
-    "calls": { "cypher": ["MATCH (s:Service)-[r:CALLS]->(d:Service)", "WHERE $service", "RETURN s, r, d"] },
+    "calls": { "cypher": ["MATCH (s:Service)-[r:CALLS]->(d:Service)", "RETURN s, r, d"] },
     "impacted": {
       "about": [
-        "Everything that calls the picked service, directly or through up to four",
-        "hops: what fails or degrades when it does."
+        "Everything that calls another service, directly or through up to four",
+        "hops: what can fail or degrade when a service does."
       ],
       "cypher": [
         "MATCH (a:Service)-[:CALLS*1..4]->(s:Service)",
-        "WHERE $service",
         "RETURN DISTINCT a.name AS impacted, a.tier AS tier",
         "ORDER BY impacted"
       ]
@@ -34,13 +33,12 @@
     "count": { "cypher": "MATCH (s:Service) RETURN count(s) AS services" },
     "edges": { "cypher": "MATCH (a:Service)-[r:CALLS]->(b:Service) RETURN count(r) AS calls" }
   },
-  "filters": { "service": { "on": "services", "column": "service", "match": "s.name" } },
   "root": { "type": "column", "children": [
     {
       "id": "intro",
       "type": "text",
       "title": "Blast radius",
-      "text": "Pick a service: the graph shows what it calls, the table what breaks with it."
+      "text": "The graph shows what each service calls, the tables what can break with it."
     },
     { "type": "row", "children": [
       { "type": "card", "query": "count", "title": "Services" },
@@ -51,7 +49,7 @@
       { "type": "graph", "query": "calls", "title": "Calls", "caption": "name" }
     ] },
     { "type": "row", "children": [
-      { "type": "table", "query": "impacted", "title": "Impacted when it fails" },
+      { "type": "table", "query": "impacted", "title": "Services that depend on another" },
       { "type": "table", "query": "fan_in", "title": "Direct callers per service" }
     ] }
   ] }

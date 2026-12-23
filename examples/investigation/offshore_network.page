@@ -21,7 +21,7 @@
         "LIMIT 40"
       ]
     },
-    "companies": { "cypher": ["MATCH (o:Officer)-[r:OFFICER_OF]->(e:Entity)", "WHERE $officer", "RETURN o, r, e", "LIMIT 200"] },
+    "companies": { "cypher": ["MATCH (o:Officer)-[r:OFFICER_OF]->(e:Entity)", "RETURN o, r, e", "LIMIT 200"] },
     "intermediaries": {
       "cypher": [
         "MATCH (i:Intermediary)-[r:INTERMEDIARY_OF]->(e:Entity)",
@@ -33,15 +33,13 @@
     "jurisdictions": { "cypher": ["MATCH (e:Entity)", "RETURN e.jurisdiction AS jurisdiction, count(e) AS companies", "ORDER BY companies DESC"] },
     "status": { "cypher": ["MATCH (e:Entity)", "RETURN e.status AS status, count(e) AS companies", "ORDER BY companies DESC"] }
   },
-  "filters": { "officer": { "on": "busiest", "column": "officer", "match": "o.name" } },
   "root": { "type": "column", "children": [
     {
       "id": "intro",
       "type": "text",
       "title": "Offshore network",
       "text": [
-        "People who sit on many companies, and the intermediaries who set them up, are where an investigation starts.",
-        "Pick an officer to see their companies and who else sits on them."
+        "People who sit on many companies, and the intermediaries who set them up, are where an investigation starts."
       ]
     },
     { "type": "row", "children": [
@@ -53,7 +51,7 @@
       {
         "type": "graph",
         "query": "companies",
-        "title": "Companies of the picked officer",
+        "title": "Officers and their companies",
         "caption": "name",
         "group": "jurisdiction",
         "size": { "weight": 7 }

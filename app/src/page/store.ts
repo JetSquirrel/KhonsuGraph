@@ -1,16 +1,15 @@
 /**
- * One open page's state, by its path: the run that produced its panels, the picks that narrow it, its
+ * One open page's state, by its path: the run that produced its panels, its
  * source as last read and as edited, and the review threads on its blocks.
  *
- * A store outlives its view being hidden, so a half-written edit, a pick and a canvas's layout are still
- * there when the tab comes back. Its Rust half (`page.*`) keeps each query's last outcome, so a pick
- * re-runs only the queries it narrows.
+ * A store outlives its view being hidden, so a half-written edit and a canvas's layout are still
+ * there when the tab comes back.
  */
 import { batch, signal, type Signal } from "nsh";
 import { createGraphCanvas, type GraphCanvas } from "../canvas";
 import { trf } from "../i18n";
-import { call, callSync, NativeError, toJson } from "../native";
-import type { GraphData, GraphNode, Json, Language } from "../types";
+import { call, callSync, NativeError } from "../native";
+import type { GraphData, Json, Language } from "../types";
 
 /** Something Rust leaves the window to say: a key of the string table with what fills it, or plain words. */
 export interface Words {
@@ -143,14 +142,13 @@ interface RunReply {
   root?: Layout | null;
   blocks?: Block[];
   report?: ReportRead;
-  results?: Record<string, Result | { id: number }>;
-  statements?: Record<string, string>;
+  results?: Record<string, Result>;
   commentsFile?: string;
 }
 
 export type TableSort = { key: string; direction?: "ascending" | "descending" } | null;
 
-/** A table block's own state: how it is sorted and which row of its result is selected (the pick). */
+/** A table block's own state: how it is sorted and which row of its result is selected. */
 export interface TableState {
   resultId: number;
   sort: Signal<TableSort>;
@@ -168,7 +166,6 @@ interface GraphPanel {
   canvas: GraphCanvas;
   /** The result it shows, so a re-run that returned the same graph keeps the layout. */
   shown: number | null;
-  unlisten: () => void;
 }
 
 type Source = { text: string } | { error: string };
@@ -200,11 +197,7 @@ function createStore(path: string) {
   /** The tab each stack shows, by the stack's key. */
   const tabs = signal<Record<string, number>>({});
   const results = signal<Record<string, Result>>({});
-  /** Each query as it last ran, with the picks applied. */
-  const statements = signal<Record<string, string>>({});
   const spec = signal<SpecInfo | null>(null);
-  /** What each filter has picked, by filter name. Survives reloads for as long as the filter does. */
-  const picks = signal<Record<string, Pick>>({});
   /** The first run has landed: a spec with no blocks is then the empty state, not still loading. */
   const loaded = signal(false);
 
@@ -234,7 +227,6 @@ function createStore(path: string) {
 
   /** The file's stamp as last written by us or reloaded, so our own save does not come back as a change. */
   let knownStamp = JSON.stringify(callSync("page.stamp", { path }));
-  let refilterPending = false;
   let reloadPending = false;
   let views = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -248,8 +240,6 @@ function createStore(path: string) {
     const read = source();
     return read !== null && "text" in read && buffer() !== read.text;
   };
-
-  const isPickable = (block: string) => spec()?.filters.some((f) => f.block === block) ?? false;
 
   /** The graph a `graph` block draws, when its query ran and returned one. */
   const graphOf = (block: Block): GraphData | null =>
@@ -282,10 +272,7 @@ function createStore(path: string) {
   function syncCanvases() {
     const live = new Set(blocks().map((p) => p.name));
     for (const [name, panel] of canvases) {
-      if (!live.has(name)) {
-        panel.unlisten();
-        canvases.delete(name);
-      }
+      if (!live.has(name)) canvases.delete(name);
     }
     for (const block of blocks()) {
       const data = graphOf(block);
@@ -293,13 +280,7 @@ function createStore(path: string) {
       if (!data || !result || (data.nodes.length === 0 && data.edges.length === 0)) continue;
       let panel = canvases.get(block.name);
       if (!panel) {
-        const canvas = createGraphCanvas();
-        const name = block.name;
-        const unlisten = canvas.onEvent((event) => {
-          // The panel has its own button to enlarge it: a compact canvas offers none.
-          if (event.kind === "select" && event.node !== null) pickNode(name, event.node);
-        });
-        canvases.set(name, (panel = { canvas, shown: null, unlisten }));
+        canvases.set(block.name, (panel = { canvas: createGraphCanvas(), shown: null }));
       }
       if (panel.shown !== result.id) {
         panel.shown = result.id;
@@ -339,26 +320,15 @@ function createStore(path: string) {
     // The source view shows the file as it is now, not as it was when toggled open — but a dirty buffer
     // is the person's work, and a reload is no reason to lose it.
     if (showingSource() && !isDirty()) void readSource();
-    // A reload re-reads the data as well as the spec: nothing is reused.
-    void startRun(true);
+    void startRun();
   }
 
-  /** Re-run after a pick changed: every query whose statement the picks leave as it was keeps its result. */
-  function refilter() {
-    if (running()) {
-      refilterPending = true;
-      return;
-    }
-    void startRun(false);
-  }
-
-  async function startRun(fresh: boolean) {
+  async function startRun() {
     const mine = era;
     running.set(true);
-    const held = results();
     let run: RunReply;
     try {
-      run = await call<RunReply>("page.load", { path, picks: picks(), fresh, have: fresh ? [] : Object.values(held).map((r) => r.id) });
+      run = await call<RunReply>("page.load", { path });
     } catch (error) {
       run = { specError: error instanceof Error ? error.message : String(error) };
     }
@@ -374,12 +344,6 @@ function createStore(path: string) {
       } else {
         specError.set(run.specError ?? null);
         staleReason.set(null);
-        const byId = new Map(Object.values(held).map((r) => [r.id, r]));
-        const next: Record<string, Result> = {};
-        for (const [name, result] of Object.entries(run.results ?? {})) {
-          const kept = "rows" in result ? result : byId.get(result.id);
-          if (kept) next[name] = kept;
-        }
         const shown = run.blocks ?? [];
         const live = new Set(shown.map((p) => p.name));
         for (const name of [...tables.keys()]) if (!live.has(name)) tables.delete(name);
@@ -388,69 +352,16 @@ function createStore(path: string) {
         blocks.set(shown);
         root.set(run.root ?? null);
         report.set(run.report ?? null);
-        results.set(next);
-        statements.set(run.statements ?? {});
+        results.set(run.results ?? {});
         spec.set(run.spec ?? null);
         if (run.commentsFile) commentsFile.set(run.commentsFile);
-        // A pick whose filter is gone from the spec goes too.
-        const filters = new Set((run.spec?.filters ?? []).map((f) => f.name));
-        picks.set(Object.fromEntries(Object.entries(picks()).filter(([name]) => filters.has(name))));
         syncCanvases();
       }
     });
     if (reloadPending) {
       reloadPending = false;
-      refilterPending = false;
       reloadNow();
-    } else if (refilterPending) {
-      refilterPending = false;
-      refilter();
     }
-  }
-
-  // -------------------------------------------------------------------------------------------------
-  // Picks
-
-  function picked(reply: { changed: boolean; picks: Record<string, Pick> }) {
-    if (!reply.changed) return;
-    picks.set(reply.picks);
-    refilter();
-  }
-
-  /** A row of a block's table was picked: `row` indexes its query's result, whatever order is shown. */
-  function pickRow(block: string, row: number, toggle: boolean) {
-    if (!isPickable(block)) return;
-    try {
-      picked(callSync("page.pickRow", { path, picks: picks(), block, row, toggle }));
-    } catch (error) {
-      console.warn("page.pickRow:", error);
-    }
-  }
-
-  /** A node selected on a `graph` panel; the picked node selected again clears. */
-  function pickNode(block: string, id: number) {
-    if (!isPickable(block)) return;
-    const shown = blocks().find((p) => p.name === block);
-    const node: GraphNode | undefined = shown ? graphOf(shown)?.nodes.find((n) => n.id === id) : undefined;
-    if (!node) return;
-    try {
-      picked(callSync("page.pickNode", { path, picks: picks(), block, properties: node.properties }));
-    } catch (error) {
-      console.warn("page.pickNode:", error);
-    }
-  }
-
-  /** Clear one filter's pick, or every pick; a table it was picked on lets go of its selected row. */
-  function clearPicks(only?: string) {
-    const cleared = Object.keys(picks()).filter((name) => only === undefined || only === name);
-    if (cleared.length === 0) return;
-    batch(() => {
-      picks.set(Object.fromEntries(Object.entries(picks()).filter(([name]) => !cleared.includes(name))));
-      for (const filter of spec()?.filters ?? []) {
-        if (cleared.includes(filter.name)) tables.get(filter.block)?.selected.set(null);
-      }
-    });
-    refilter();
   }
 
   // -------------------------------------------------------------------------------------------------
@@ -622,7 +533,6 @@ function createStore(path: string) {
     if (views > 0) return;
     clearInterval(timer);
     timer = undefined;
-    for (const panel of canvases.values()) panel.unlisten();
     if (isDirty()) suspend();
     else {
       closed = true;
@@ -635,7 +545,6 @@ function createStore(path: string) {
   function suspend() {
     suspended = true;
     era += 1;
-    refilterPending = false;
     reloadPending = false;
     canvases.clear();
     tables.clear();
@@ -648,31 +557,16 @@ function createStore(path: string) {
       root.set(null);
       report.set(null);
       results.set({});
-      statements.set({});
       spec.set(null);
-      picks.set({});
       maximized.set(null);
       canvasesChanged.update((n) => n + 1);
     });
   }
 
   /**
-   * What the tab shows, for `khonsu open --state`: each block and whether it drew, and every filter with
-   * the value it has picked, if any.
+   * What the tab shows, for `khonsu open --state`: each block and whether it drew.
    */
   function summary(): Json {
-    const filters = (spec()?.filters ?? []).map((filter) => {
-      const pick = picks()[filter.name];
-      return {
-        name: filter.name,
-        block: filter.block,
-        column: filter.column,
-        picked: pick !== undefined,
-        multiple: filter.multiple,
-        value: pick && pick.values.length === 1 ? pick.values[0] : null,
-        values: pick ? pick.values : null,
-      };
-    });
     return {
       running: running(),
       error: specError(),
@@ -686,7 +580,6 @@ function createStore(path: string) {
         rows: results()[block.query]?.rows.length ?? null,
         open_comments: openOn(block.name),
       })),
-      filters,
       comments_file: commentsFile(),
     };
   }
@@ -704,9 +597,7 @@ function createStore(path: string) {
     report,
     tabs,
     results,
-    statements,
     spec,
-    picks,
     loaded,
     showingSource,
     source,
@@ -717,16 +608,12 @@ function createStore(path: string) {
     commentsError,
     commentOpen,
     isDirty,
-    isPickable,
     graphOf,
     tableOf,
     draftOf,
     canvasOf,
     reload,
     graphWritten,
-    pickRow,
-    pickNode,
-    clearPicks,
     toggleSource,
     save,
     loadComments,
@@ -745,7 +632,3 @@ function createStore(path: string) {
 
 /** The words of an error a call rejected with. */
 export const errorText = (error: unknown): string => (error instanceof NativeError || error instanceof Error ? error.message : String(error));
-
-/** A pick as its chip shows it. */
-export const pickText = (pick: Pick): string =>
-  (pick.text ?? pick.values.map((value) => (value === null ? "NULL" : typeof value === "string" ? value : toJson(value)))).join(", ");

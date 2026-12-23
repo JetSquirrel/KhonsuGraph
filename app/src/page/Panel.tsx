@@ -68,14 +68,13 @@ export function BlockPanel(props: { store: PageStore; block: Block; cardSize: nu
 }
 
 /**
- * The query a block last ran — with the current picks applied, so it runs as it stands in a query tab — or,
- * before it has run, the query as written.
+ * The query a block shows, as written.
  */
 function BlockQuery(props: { store: PageStore; block: Block }) {
   const store = props.store;
   const written = () => store.spec()?.queries.find((q) => q.name === props.block.query);
   const language = () => written()?.language ?? "cypher";
-  const text = () => (store.statements()[props.block.query] || written()?.text || "").trim();
+  const text = () => (written()?.text ?? "").trim();
   return (
     // Headed as the block's face is, so turning to the query does not move the title.
     <View class="flex-1 min-h-0 gap-2 pt-3" style={{ paddingHorizontal: CARD_INSET, paddingBottom: CARD_INSET }}>
@@ -120,11 +119,7 @@ function BlockFace(props: { store: PageStore; block: Block; cardSize: number }) 
   const drawn = () => block().kind !== "table" && !block().failure && !isEmpty();
   /** What is drawn and what a click does: the words behind the info mark beside the title. */
   const subtitle = () => {
-    let notice = say(block().notice);
-    if (!block().failure && store.isPickable(block().name)) {
-      const hint = tr("page.filter.hint");
-      notice = notice ? join(notice, hint) : hint;
-    }
+    const notice = say(block().notice);
     let counts: string | null = null;
     if (drawn()) {
       const data = graph();
@@ -204,8 +199,8 @@ const HEADER_HEIGHT = 28;
 
 /**
  * The table a `table` block draws: the query's own columns, numeric ones right-aligned, no row numbers —
- * the results grid minus everything a page does not need. A row selected, by click or by the arrow
- * keys, is a pick when a filter names the block.
+ * the results grid minus everything a page does not need. A row is selected by click or by the arrow
+ * keys.
  */
 function BlockTable(props: { store: PageStore; block: Block; result: Result }) {
   const store = props.store;
@@ -235,7 +230,7 @@ function BlockTable(props: { store: PageStore; block: Block; result: Result }) {
     data().forEach((row, r) => row.forEach((cell, c) => cell === "NULL" && out.push({ row: r, column: c, class: "text-muted-foreground" })));
     return out;
   });
-  /** The selected row where it shows now: a pick is a row, not a position, so a sort moves it along. */
+  /** The selected row where it shows now: it is a row, not a position, so a sort moves it along. */
   const selection = () => {
     const selected = state()?.selected() ?? null;
     if (selected === null) return null;
@@ -264,9 +259,7 @@ function BlockTable(props: { store: PageStore; block: Block; result: Result }) {
           selection={selection()}
           onSelectionChange={(e) => {
             const row = e.selection?.row;
-            const source = row == null ? null : (order()[row] ?? null);
-            state()?.selected.set(source);
-            if (source !== null) store.pickRow(props.block.name, source, false);
+            state()?.selected.set(row == null ? null : (order()[row] ?? null));
           }}
           onContextMenu={(e) => {
             if (!desktopMenus || e.row == null) return;

@@ -125,41 +125,18 @@ test("page: a page opens as a tab and draws every kind of panel", async () => {
   expect(app.texts().some((t) => t.endsWith(path.split("/").pop()!))).toBe(true);
   // A text panel's heading and words, a card's first row, a table's rows.
   expect(app.shows("id:page-text-intro")).toBe(true);
-  expect(app.shows("text:Pick a company to see who works there.")).toBe(true);
+  expect(app.shows("text:Who works where, and who knows whom.")).toBe(true);
   expect(app.shows("id:page-card-people") && app.shows("text:3")).toBe(true);
   await app.waitFor("id:page-table-companies");
   expect(app.shows("text:Acme") && app.shows("text:Globex") && app.shows("text:1999")).toBe(true);
   await app.waitFor("text:Linus");
   expect(app.shows("text:Ada") && app.shows("text:Helsinki")).toBe(true);
-  // The graph panel says what it draws; a block a filter names says a click filters.
+  // The graph panel says what it draws; a table has nothing to add.
   expect(app.shows("id:page-block-network")).toBe(true);
-  expect(app.shows("id:page-info-network") && app.shows("id:page-info-companies")).toBe(true);
-  expect(app.shows("id:page-info-staff")).toBe(false);
+  expect(app.shows("id:page-info-network")).toBe(true);
+  expect(app.shows("id:page-info-companies") || app.shows("id:page-info-staff")).toBe(false);
   expect(app.enabled("id:page-save")).toBe(false);
-  expect(app.shows("id:page-picks") || app.shows("id:page-stale") || app.shows("id:page-conflict")).toBe(false);
-});
-
-test("page: a pick narrows the queries that read it, shows as a chip, and clears", async () => {
-  const { app } = await page();
-  await app.waitFor("text:Linus");
-  // Globex: only Linus works there.
-  await app.press("text:Globex");
-  await app.waitFor("id:page-pick-company");
-  expect(app.shows("text:company = Globex")).toBe(true);
-  await app.waitUntil(() => !app.shows("text:Ada"));
-  expect(app.shows("text:Linus")).toBe(true);
-  // The picking block's own query is not narrowed.
-  expect(app.shows("text:Acme")).toBe(true);
-  // The query on the panel's back is the one that ran, pick applied.
-  await app.press("id:page-sql-staff");
-  await app.waitFor("id:page-sql-copy-staff");
-  await app.press("id:page-sql-copy-staff");
-  expect(app.clipboard()).toContain("c.name = 'Globex'");
-  await app.press("id:page-sql-staff");
-  // The chip clears its pick.
-  await app.press("id:page-pick-company");
-  await app.waitFor("text:Ada");
-  expect(app.shows("id:page-pick-company")).toBe(false);
+  expect(app.shows("id:page-stale") || app.shows("id:page-conflict")).toBe(false);
 });
 
 test("page: a panel turns over to its query, opens it in a query tab, and blows up to fill the window", async () => {
@@ -295,27 +272,14 @@ test("page: reload runs the queries again on the graph as it now is", async () =
 
 const LARGE = "1234567890123456789";
 
-test("page: an integer a JavaScript number cannot hold keeps every digit, and a pick of it finds its rows", async () => {
+test("page: an integer a JavaScript number cannot hold keeps every digit", async () => {
   await call("query.run", { language: "cypher", text: `CREATE (:Account {uid: ${LARGE}, name: 'big'})`, readOnly: false, keep: 0 });
   try {
     const { rows } = await call<{ rows: unknown[][] }>("query.read", { language: "cypher", text: "MATCH (a:Account) RETURN a.uid AS uid" });
     expect(rows[0][0]).toBe(BigInt(LARGE));
     expect(toJson({ uid: rows[0][0], name: "x" })).toBe(`{"uid":${LARGE},"name":"x"}`);
-    // What a graph panel does with a selected node: its properties go back to Rust as they came.
-    const { app } = await pageOf(
-      pageText(
-        { accounts: "MATCH (a:Account) RETURN a.uid AS uid", picked: "MATCH (a:Account) WHERE $uid RETURN a.name AS name" },
-        { type: "row", children: [{ type: "table", query: "accounts" }, { type: "table", query: "picked" }] },
-        { filters: { uid: { on: "accounts", column: "uid", match: "a.uid" } } },
-      ),
-      "id:page-table-accounts",
-    );
-    await app.waitFor("text:big");
-    await app.press(`text:${LARGE}`);
-    await app.waitFor("id:page-pick-uid");
-    expect(app.shows(`text:uid = ${LARGE}`)).toBe(true);
-    await app.waitUntil(() => !app.shows("id:page-reloading"));
-    expect(app.shows("text:big")).toBe(true);
+    const { app } = await pageOf(pageText({ accounts: "MATCH (a:Account) RETURN a.uid AS uid" }, { type: "table", query: "accounts" }), "id:page-table-accounts");
+    await app.waitFor(`text:${LARGE}`);
   } finally {
     await call("query.run", { language: "cypher", text: "MATCH (a:Account) DELETE a", readOnly: false, keep: 0 });
   }
