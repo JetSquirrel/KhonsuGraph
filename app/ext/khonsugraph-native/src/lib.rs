@@ -66,20 +66,14 @@ impl Khonsu {
     }
 
     /// Shows the system's open dialog and answers the path picked, `""` when the person cancelled. `kind`
-    /// is `"file"`, `"folder"` or `"any"` (either, where the system's dialog can: macOS; a file
-    /// elsewhere); `label` names the button that confirms (`""`: the system's).
+    /// is `"file"` or `"folder"`; `label` names the button that confirms (`""`: the system's).
     pub async fn pick_path(kind: String, label: String) -> Result<String, String> {
-        use nsh_core::file_dialog::OpenDialog;
-        let mut dialog = match kind.as_str() {
-            "folder" => OpenDialog::folders(),
-            "any" => OpenDialog::files_and_folders(),
-            _ => OpenDialog::files(),
-        };
+        let mut dialog = file_dialog();
         if !label.is_empty() {
             dialog = dialog.button_label(label);
         }
-        let picked = pick_paths(dialog).await?;
-        Ok(picked.and_then(|paths| paths.into_iter().next()).map(|path| path.display().to_string()).unwrap_or_default())
+        let picked = if kind == "folder" { dialog.open_folder().await? } else { dialog.open_file().await? };
+        Ok(picked.map(|path| path.display().to_string()).unwrap_or_default())
     }
 }
 

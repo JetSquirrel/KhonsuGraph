@@ -7,7 +7,7 @@
  * Layout, painting and interaction are nsh-graph's; this owns the HawDB side.
  */
 import { Clipboard, signal, token, type Signal } from "nsh";
-import { pickSavePath } from "nsh/desktop";
+import { FileDialog } from "nsh/desktop";
 import { createGraphController, type GraphController, type GraphData as DrawnData, type LabelMode, type Selection } from "nsh-graph";
 import { homedir } from "os";
 import { trf } from "../i18n";
@@ -693,7 +693,7 @@ export class GraphCanvasModel {
     if (!this.explorer.request(node)) return;
     let path: string | null;
     try {
-      path = await pickSavePath({
+      path = await FileDialog.saveFile({
         fileName: `investigation.${INVESTIGATION_EXTENSION}`,
         directory: homedir() || null,
         filters: [{ name: "KhonsuGraph investigation", extensions: [INVESTIGATION_EXTENSION] }],

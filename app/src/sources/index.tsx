@@ -21,7 +21,6 @@ import {
   installPlugin,
   noteProgress,
   openAddSource,
-  PICKS_EITHER,
   remoteSyncEnded,
   remoteSyncStarted,
   runRebuild,
@@ -60,14 +59,9 @@ export function EmptyGraphPrompt(): JSX.Element {
 }
 
 /**
- * Asks where a plugin to install is. One prompt takes a folder or a `.zip` where the system's dialog can;
- * elsewhere a menu asks which first.
+ * Asks where a plugin to install is: a menu asks for a folder or a `.zip` first, as one prompt cannot take both.
  */
 export function chooseInstall(): void {
-  if (PICKS_EITHER) {
-    void installPlugin();
-    return;
-  }
   void Menu.popup([
     { label: tr("sources.install_folder"), onSelect: () => void installPlugin("folder") },
     { label: tr("sources.install_zip"), onSelect: () => void installPlugin("file") },

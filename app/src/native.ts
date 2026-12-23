@@ -78,10 +78,9 @@ export function callSync<T = unknown>(method: string, args?: object): T {
 
 /**
  * Asks for a file or folder that exists with the system's open dialog and resolves with its path, or `null`
- * when the person cancels. `"any"` takes either where the system's dialog can (macOS), a file elsewhere.
- * `label` names the button that confirms.
+ * when the person cancels. `label` names the button that confirms.
  */
-export async function pickPath(kind: "file" | "folder" | "any", label = ""): Promise<string | null> {
+export async function pickPath(kind: "file" | "folder", label = ""): Promise<string | null> {
   try {
     return (await Khonsu.pickPath(kind, label)) || null;
   } catch (error) {
