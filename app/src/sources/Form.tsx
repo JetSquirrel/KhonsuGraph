@@ -10,7 +10,7 @@ import { call, pickPath, toJson, type NativeError } from "../native";
 import { reloadLists, syncing, toastError } from "../store/app";
 import type { Json, Source } from "../types";
 import { Button, Dialog, Icon, IconButton, Spinner, TextField } from "../ui";
-import { cancelSync, closeDialog, graphChanged, PICKS_EITHER, progressLine, sayReport, type SourcesDialog } from "./flow";
+import { cancelSync, closeDialog, graphChanged, progressLine, sayReport, type SourcesDialog } from "./flow";
 import { failureText, permissionLines, type ConfigField, type Preview, type SyncReport } from "./model";
 
 type FormDialog = Extract<SourcesDialog, { kind: "form" }>;
@@ -126,7 +126,7 @@ export function SourceForm(props: { form: FormDialog }) {
     }
   };
 
-  const browse = async (field: ConfigField, kind: "file" | "folder" | "any") => {
+  const browse = async (field: ConfigField, kind: "file" | "folder") => {
     try {
       const path = await pickPath(kind);
       if (path) texts.get(field.key)?.set(path);
@@ -228,15 +228,15 @@ export function SourceForm(props: { form: FormDialog }) {
                           testID={`source-field-${field.key}`}
                         />
                         <If when={field.kind === "file"}>
-                          {/* Where one prompt cannot offer both, the field's wording says which it wants, and a folder can still be asked for. */}
+                          {/* One prompt cannot offer both: the field's wording says which it wants, and a folder can still be asked for. */}
                           <Button
                             size="sm"
                             variant="outline"
                             label={tr("sources.browse")}
-                            onPress={() => void browse(field, PICKS_EITHER ? "any" : dirHint ? "folder" : "file")}
+                            onPress={() => void browse(field, dirHint ? "folder" : "file")}
                             testID={`source-browse-${field.key}`}
                           />
-                          <If when={!PICKS_EITHER && !dirHint}>
+                          <If when={!dirHint}>
                             <IconButton
                               size="sm"
                               variant="outline"

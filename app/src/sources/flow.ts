@@ -4,7 +4,6 @@
  * `<SourcesHost />` (`index.tsx`) draws whatever `dialog` holds.
  */
 import { signal } from "nsh";
-import { platform } from "process";
 import { tr, trf } from "../i18n";
 import { call, callSync, NativeError, pickPath } from "../native";
 import { noteGraphWritten, openGraph, reloadLists, reloadSchema, syncing, toast, toastError } from "../store/app";
@@ -73,14 +72,11 @@ function describeThenForm(plugin: Plugin, existing: Source | null): void {
   );
 }
 
-/** Whether the system's open dialog takes a file or a folder in one prompt. Elsewhere each is asked for by name. */
-export const PICKS_EITHER = platform === "macos";
-
 /**
  * Install a plugin from a folder holding `khonsu-plugin.json`, or a `.zip` of one. `kind` says which to ask
- * for where the system's dialog cannot offer both.
+ * for: the system's dialog cannot offer both.
  */
-export async function installPlugin(kind: "folder" | "file" | "any" = PICKS_EITHER ? "any" : "folder"): Promise<void> {
+export async function installPlugin(kind: "folder" | "file"): Promise<void> {
   try {
     const path = await pickPath(kind, tr("plugins.install").replace(/…$/, ""));
     if (!path) return;

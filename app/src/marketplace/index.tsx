@@ -10,7 +10,7 @@ import { tr, trf } from "../i18n";
 import { call, type NativeError } from "../native";
 import { toast, toastError } from "../store/app";
 import { Button, Dialog, Spinner, TextField } from "../ui";
-import { beginConfigure, configurePlugin, installPlugin, PICKS_EITHER } from "../sources/flow";
+import { beginConfigure, configurePlugin, installPlugin } from "../sources/flow";
 import { permissionLines, type Permissions, type Plugin } from "../sources/model";
 import { Menu } from "nsh/desktop";
 
@@ -156,10 +156,6 @@ async function removeMarketplace(name: string) {
 /** Leaves the marketplace for a plugin on this computer: a folder holding `khonsu-plugin.json`, or a `.zip` of one. */
 function installFromDisk() {
   close();
-  if (PICKS_EITHER) {
-    void installPlugin();
-    return;
-  }
   void Menu.popup([
     { label: tr("sources.install_folder"), onSelect: () => void installPlugin("folder") },
     { label: tr("sources.install_zip"), onSelect: () => void installPlugin("file") },

@@ -29,7 +29,7 @@ jobs:
 
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.10.1
+          version: 0.11.0
 
       # The window is built by nsh in scripts/assemble-app.sh; these are what goes beside it.
       - name: Build the command line and plugins
@@ -92,7 +92,7 @@ jobs:
 
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.10.1
+          version: 0.11.0
 
       # The window is built by nsh in scripts/package-windows.ps1; these are what goes beside it.
       - name: Build the command line and plugins
