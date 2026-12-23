@@ -5,7 +5,7 @@ comes from public datasets, downloaded and converted by `datasets/`:
 
 | Story | Page | Data | Graph |
 | --- | --- | --- | --- |
-| Security engineer finds the attack chain in noisy logs | `security/attack_chain.page` | MITRE ATT&CK; OTRF Security-Datasets Sysmon recordings (Empire Mimikatz, Covenant PS remoting) | 1,838 nodes, 20,591 relationships |
+| Security engineer finds the attack chain in noisy logs | `security/attack_chain.page` | MITRE ATT&CK; OTRF Security-Datasets Sysmon recordings (Empire Mimikatz, Covenant PS remoting) | 1,838 nodes, 20,594 relationships |
 | SRE finds a failing service's blast radius | `sre/blast_radius.page` | Google Online Boutique manifests | 12 services, 16 call paths |
 | Investigator maps who stands behind a set of companies | `investigation/offshore_network.page` | ICIJ Offshore Leaks (Panama Papers, Hong Kong, 2012–2015) | 5,577 nodes, 6,515 relationships |
 | Auditor looks for accounts others warn about | `audit/trust_network.page` | SNAP Bitcoin OTC trust network | 5,881 accounts, 35,592 ratings |
