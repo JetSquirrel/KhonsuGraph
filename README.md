@@ -2,30 +2,39 @@
 
 A local-first desktop workbench for [HawDB](https://hawdb.ai) graphs: open a
 graph, query it in Cypher or PostgreSQL SQL, see nodes and relationships on a
-canvas, bring data in through plugins, and build `.dash` dashboards an AI
-agent can write and a person can review. Built on HawDB; not an official
+canvas, bring data in through plugins, and review `.page` pages an AI
+agent writes from an investigation. Built on HawDB; not an official
 HawDB product.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `app/` | The desktop app: GPUI with gpui-kit (DuckLocal's shell) and [gpui-graph](https://github.com/JetSquirrel/gpui-graph) for the canvas |
+| `app/` | The desktop app, on [Native Shell (NSH)](https://nsh.dev): the window in TSX (`App.tsx`, `src/`), [nsh-graph](https://github.com/JetSquirrel/nsh-graph) for the canvas, and its Rust in `ext/khonsugraph-native`, which reaches the graph through `khonsu-core` |
 | `crates/khonsu-core` | HawDB access, writer lock, results, schema, plugin host, merge writer, settings |
-| `crates/khonsu-dash` | `.dash` dashboards: parsing, validation, filters, `check`, comments, and the window link |
-| `crates/khonsu-cli` | `khonsu`, the windowless JSON CLI for agents and scripts; the app runs it when called as `khonsu` or with a subcommand |
+| `crates/khonsu-page` | `.page` pages, a JSON layout of blocks over a graph and a report: reading, checking, filters, comments, and the window link |
+| `crates/khonsu-cli` | `khonsu`, the windowless JSON CLI for agents and scripts; packages ship it beside the window |
 | `crates/khonsu-plugin-protocol` | The data-source plugin protocol (JSON lines over stdio); see [docs/plugins.md](docs/plugins.md) to write a plugin in any language |
 | `plugins/csv` | The built-in CSV plugin |
 | [khonsugraph-marketplace](https://github.com/JetSquirrel/khonsugraph-marketplace) | A separate repository: the official plugins installed by name ([marketplace](docs/marketplace.md)) rather than bundled, such as `sql` (PostgreSQL, MySQL, SQLite), `ducklocal` (Parquet, CSV, DuckDB), `aws` (an AWS account through the `aws` CLI) and `neo4j` (a Neo4j database, such as one [Cartography](https://github.com/cartography-cncf/cartography) fills), with the CI that builds and releases them |
-| `skills/khonsugraph` | The agent skill: how to query, author dashboards and review them with a person |
-| `examples/` | Five user-story dashboards on public datasets, the scripts that build their graphs, an AWS exposure dashboard, a blast-radius investigation template and a Python plugin |
+| `skills/khonsugraph` | The agent skill: how to query, write pages and review them with a person |
+| `examples/` | Five user-story pages on public datasets, the scripts that build their graphs, an AWS exposure page, a blast-radius investigation template and a Python plugin |
 
 ## Build
 
 ```sh
-cargo build --workspace            # app, CLI and the CSV plugin
+cargo build --workspace            # the CLI, the CSV plugin and the window's native module
 cargo test --workspace
+
+cd app
+nsh run                            # the window, with hot reload (needs nsh: https://nsh.dev/docs/installation)
+nsh check                          # builds the native module, then type checks the TSX
+./test.sh                          # headless UI tests, with settings and a graph of their own
 ```
+
+Don't run the UI tests with a bare `nsh test`: `test.sh` points them at an empty
+settings directory (`KHONSU_CONFIG_DIR`) and a small graph it makes, so they never
+touch your own settings and graphs.
 
 Tests create their graphs in `scratch/tests` (set in `.cargo/config.toml`),
 not the system temp directory, because of the Windows drive-root limit below.
@@ -38,13 +47,13 @@ not the system temp directory, because of the Windows drive-root limit below.
 | `scripts/package-macos.sh` | The signed, notarized `.dmg` (Developer ID and an App Store Connect key required) |
 | `scripts/package-windows.ps1` | A zip of the Windows build (not code-signed) |
 
-One executable is both the app and the `khonsu` CLI: with no arguments it
-opens the window; called as `khonsu`, or with a subcommand or a flag
-(`khonsugraph query …`, `khonsugraph --help`), it runs the command and exits.
-So `cargo run -p khonsugraph -- query …` works from a checkout. Every package
-holds it and the built-in CSV plugin under `plugins/csv/` beside it, which is
-where it looks for built-in plugins; the Windows zip adds a `khonsu.exe` copy,
-since Windows finds a command by file name. The robot button in the title bar
+The macOS app needs macOS 14 or later (0.4.0 ran on 12): that is what nsh builds the
+window for.
+
+`nsh package` builds the window; the scripts put `khonsu` (the CLI) beside it, and
+the built-in CSV plugin under `plugins/csv/` (on macOS in `Contents/Resources`),
+which is where both look for built-in plugins. From a checkout the CLI is
+`cargo run -p khonsu-cli -- query …`. The robot button in the title bar
 (Command line & AI) puts `khonsu` on your `PATH` and adds the agent skill to
 Claude Code.
 Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the
@@ -104,22 +113,23 @@ khonsu investigate report replay db.report.json
 Every finding names the records behind it, the caps that applied and what was
 missing. See [templates](docs/templates.md) and [reports](docs/reports.md).
 
-## HawDB 0.41.0 notes
+## HawDB 0.54.0 notes
 
-KhonsuGraph pins HawDB to 0.41.0. The engine tests compare the schema and
-fingerprint of graphs saved by 0.34.0, 0.39.0 and 0.41.0. See the
-[0.41](docs/hawdb-0.41-upgrade.md), [0.34](docs/hawdb-0.34-upgrade.md), [0.27](docs/hawdb-0.27-upgrade.md), [0.24](docs/hawdb-0.24-upgrade.md), [0.22](docs/hawdb-0.22-upgrade.md), [0.19](docs/hawdb-0.19-upgrade.md), [0.15](docs/hawdb-0.15-upgrade.md), [0.12](docs/hawdb-0.12-upgrade.md) and [0.11 validation](docs/hawdb-0.11-upgrade.md)
+KhonsuGraph pins HawDB to 0.54.0. The tests hold a graph saved by it to a fixed
+schema, answers and fingerprint, and check that graphs saved by 0.34.0, 0.39.0
+and 0.41.0 are refused and left as they were. See the
+[0.54](docs/hawdb-0.54-upgrade.md), [0.41](docs/hawdb-0.41-upgrade.md), [0.34](docs/hawdb-0.34-upgrade.md), [0.27](docs/hawdb-0.27-upgrade.md), [0.24](docs/hawdb-0.24-upgrade.md), [0.22](docs/hawdb-0.22-upgrade.md), [0.19](docs/hawdb-0.19-upgrade.md), [0.15](docs/hawdb-0.15-upgrade.md), [0.12](docs/hawdb-0.12-upgrade.md) and [0.11 validation](docs/hawdb-0.11-upgrade.md)
 for earlier database compatibility checks.
 
-- Graphs written before HawDB 0.31, by every KhonsuGraph build up to v0.3.0,
-  cannot be read and report `old_format`: 0.31 changed the storage format
-  (persistent format version 2) and reads no older graph. `khonsu graph rebuild`
+- Graphs written before HawDB 0.46, by every KhonsuGraph build up to v0.4.0,
+  cannot be read and report `old_format`: 0.46 changed the storage format
+  (persistent format version 10) and reads no older graph. `khonsu graph rebuild`
   makes them again from their data sources; anything written by hand rather
   than synced is not carried over.
 
 - One process per graph directory, readers included. While the app has a
   graph open, `khonsu query` (writes too, with `--write`), `schema`,
-  `graph explain`, `dash check` and `plugin sync` run through the app, which refreshes
+  `graph explain`, `page check` and `plugin sync` run through the app, which refreshes
   what it shows after a write.
 - On Windows, a graph can go anywhere in your user folder. Elsewhere, opening
   one for writing flushes every directory up to the drive root, which needs
@@ -133,12 +143,12 @@ for earlier database compatibility checks.
 - Cypher `sum()`, list functions (`size`, `head`, `range`, indexing, slices)
   and list comprehensions work since 0.21–0.22; `shortestPath`, temporal types
   and `toString`-style conversions by 0.24. Dates and times come back as ISO
-  8601 strings. `labels()`, path variables outside `shortestPath` and string
-  concatenation still fail, and SQL still refuses `WHERE true`. So an
-  unpicked dashboard filter is `true` in Cypher, and in SQL
+  8601 strings. Path variables outside `shortestPath`, `UNION` and
+  `toLower`/`toUpper` still fail, and SQL still refuses `WHERE true`. So an
+  unpicked page filter is `true` in Cypher, and in SQL
   `("col" IS NULL OR "col" IS NOT NULL)` on the column a pick compares:
   true for every row either way, as DuckLocal's `TRUE`.
-- HawDB's `LOAD CSV` stays off, so a query or a dashboard cannot read files
+- HawDB's `LOAD CSV` stays off, so a query or a page cannot read files
   from disk; CSV files come in through a data source.
 - SQL numbers are exact decimals since 0.25 (`SELECT 1.5`, `DECIMAL`
   columns and their `sum`); they come back as JSON numbers, or as exact text

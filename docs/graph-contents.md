@@ -9,8 +9,8 @@ A graph holds the records its data sources wrote, and anything that can be
 worked out again from those sources and from files KhonsuGraph keeps. Nothing
 else.
 
-HawDB has changed its storage format without a migration four times so far
-(0.12, 0.19, 0.25, 0.31), and each time the graph was made again from its sources with
+HawDB has changed its storage format without a migration six times so far
+(0.12, 0.19, 0.25, 0.31, 0.42, 0.46), and each time the graph was made again from its sources with
 `khonsu graph rebuild`. Whatever was only in the graph was lost. So what a person or
 an agent decides about the data lives in a file, not in the graph:
 

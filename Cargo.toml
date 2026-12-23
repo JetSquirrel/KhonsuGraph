@@ -4,9 +4,9 @@ members = [
     "crates/khonsu-core",
     "crates/khonsu-cli",
     "crates/khonsu-plugin-protocol",
-    "crates/khonsu-dash",
+    "crates/khonsu-page",
     "plugins/csv",
-    "app",
+    "app/ext/khonsugraph-native",
 ]
 
 [workspace.package]
@@ -18,7 +18,10 @@ rust-version = "1.97.1"
 
 [workspace.dependencies]
 # Engine access is pinned to one version and wrapped in khonsu-core::engine.
-hawdb = "=0.41.0"
+hawdb = "=0.54.0"
+# The codec HawDB stores its files with; khonsu-core::compression gives it to the engine. Pinned: the
+# adapter knows the memory needs of Zstd 1.5.7 and 1.6.0 only.
+zstd = "=0.14.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
@@ -32,7 +35,7 @@ sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 khonsu-core = { path = "crates/khonsu-core" }
 khonsu-plugin-protocol = { path = "crates/khonsu-plugin-protocol" }
-khonsu-dash = { path = "crates/khonsu-dash" }
+khonsu-page = { path = "crates/khonsu-page" }
 khonsu-cli = { path = "crates/khonsu-cli" }
 
 [profile.dev.package."*"]

@@ -12,7 +12,7 @@ use khonsu_core::ontology::{self, Library, Status};
 use khonsu_core::{AccessMode, Graph, GraphSchema, OpenError};
 use serde_json::{json, Value};
 
-use crate::{dash, resolve_db, CliError, DbArg, PROGRAM};
+use crate::{page, resolve_db, CliError, DbArg, PROGRAM};
 
 /// Exit status when the graph cannot answer for what was asked.
 const NOT_INVESTIGABLE: u8 = 3;
@@ -103,7 +103,7 @@ pub fn ontology(command: OntologyCommand) -> Result<Value, CliError> {
 fn schema(path: &Path) -> Result<GraphSchema, CliError> {
     let value = match Graph::open(path, AccessMode::ReadOnly, PROGRAM) {
         Ok(mut graph) => return Ok(graph.schema()?),
-        Err(OpenError::Locked(owner)) => dash::schema_via_window(path).unwrap_or_else(|| Err(OpenError::Locked(owner).into()))?,
+        Err(OpenError::Locked(owner)) => page::schema_via_window(path).unwrap_or_else(|| Err(OpenError::Locked(owner).into()))?,
         Err(e) => return Err(e.into()),
     };
     serde_json::from_value(value).map_err(|e| CliError::new("schema", format!("the window's schema is not usable: {e}")))

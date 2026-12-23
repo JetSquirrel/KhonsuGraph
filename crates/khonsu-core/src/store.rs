@@ -1,5 +1,5 @@
 //! Small JSON files that more than one process changes: settings, sources,
-//! approvals, history, a dashboard's comments. The window, a `khonsu` command
+//! approvals, history, a page's comments. The window, a `khonsu` command
 //! and an agent's command can all be at one of them in the same moment.
 //!
 //! Three rules keep what is in them:

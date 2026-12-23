@@ -84,6 +84,20 @@ which the window opens on the canvas and in Path Explorer. It works for a
 finding with a path, which a walk's or a rule's has and a query row hasn't. No
 AI service is involved in any of this.
 
+## A page from a report
+
+```sh
+khonsu page new db.report.json          # writes db.page beside it
+khonsu page check db.page --db graphs/infra
+khonsu open db.page
+```
+
+A page (`.page`) is JSON that lays out blocks: the report's findings, graphs,
+tables, words and next steps. `page new` writes a first one, for an agent or a
+person to work on. Its `findings` block reads the report file, so nothing is
+retyped, and it says when the run was not complete or the file was changed
+after it was written. The report stays the thing to verify and replay.
+
 ## What is left out
 
 - **Source configuration and credentials.** The file names sources by ID and

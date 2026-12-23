@@ -56,3 +56,34 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked --workspace
+
+  window:
+    # The window's TSX and its native module, built by nsh: type checks and
+    # headless UI tests (app/*.test.tsx), with settings and a graph of their own.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.10.1
+
+      - name: Type check
+        run: nsh check
+
+      - name: UI tests
+        run: ./test.sh

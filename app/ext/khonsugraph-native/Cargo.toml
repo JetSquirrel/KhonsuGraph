@@ -1,0 +1,31 @@
+[package]
+name = "khonsugraph-native"
+description = "KhonsuGraph's Rust for its TSX window: the open graph, queries, sources and pages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Kept at the version of the `nsh` that builds the app.
+nsh-core = "0.10.0"
+khonsu-core.workspace = true
+khonsu-page.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+dirs.workspace = true
+# The updater: releases from GitHub, checked against their listed SHA-256.
+sha2.workspace = true
+ureq.workspace = true
+# `nsh` builds this crate in workspaces of its own (`.nsh/rust*`), which resolve afresh. khonsu-core's
+# codec refuses a Zstd it was not checked with, so the ones Cargo.lock has are named here.
+zstd-safe = "=8.2.0"
+zstd-sys = "=2.1.2"
+
+[dev-dependencies]
+# The brief for agents is checked against the commands `khonsu` really has.
+khonsu-cli.workspace = true
+tempfile.workspace = true

@@ -1,7 +1,7 @@
 # Saved investigations
 
 A saved investigation keeps what you were looking at in a file of its own: a walk's
-starting points and filters, the path you chose, a query and a dashboard. Saving
+starting points and filters, the path you chose, a query and a page. Saving
 writes nothing to the graph.
 
 ```sh
@@ -96,6 +96,6 @@ again adds another tab.
 
 - `khonsu investigate` needs the graph free. It fails with kind `locked` while
   the window has it open, so use the window for a graph that's open there.
-- The window saves no dashboard or layout. A saved file's `dashboard` is not opened
+- The window saves no page or layout. A saved file's `page` is not opened
   on reopening, and node positions start over.
 - A file isn't reopened by itself when the app restarts.

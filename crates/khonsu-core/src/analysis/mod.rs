@@ -6,7 +6,7 @@
 //! [`Network`] of node IDs and weighted adjacency, and the algorithms run on
 //! that in memory. Each returns one score (or group) per node, so its
 //! result can be listed best first, or written back as a node property for
-//! dashboards and the canvas to sort, color and group by.
+//! pages and the canvas to sort, color and group by.
 //!
 //! [`Profiles`] answers a different question, which networkx does not: given
 //! one node that matters, which others behave like it, and which nodes are

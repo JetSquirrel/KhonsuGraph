@@ -2,7 +2,7 @@
 //!
 //! Approving a plugin lets it run as the person, unsandboxed, with their
 //! secrets. A person does that, not an agent: when the environment shows an
-//! agent running the command (see [`khonsu_dash::presence::detected_agent`]),
+//! agent running the command (see [`khonsu_page::presence::detected_agent`]),
 //! `plugin approve`, `plugin install --yes` and `plugin update --yes` approve
 //! nothing and exit 4 (`needs_confirmation`). The person approves in the
 //! window, where the plugin's permissions are shown beside the button.
@@ -19,7 +19,7 @@ pub(crate) const NEEDS_CONFIRMATION: u8 = 4;
 
 /// The agent that may not approve here, if this command is run by one.
 pub(crate) fn approving_agent() -> Option<String> {
-    khonsu_dash::presence::detected_agent()
+    khonsu_page::presence::detected_agent()
 }
 
 /// The refusal for `agent` approving `plugins`, carrying `detail` (what was

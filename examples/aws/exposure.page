@@ -1,0 +1,45 @@
+{
+  "format": "khonsu-page",
+  "version": 1,
+  "title": "Internet exposure",
+  "about": [
+    "What an AWS account's configuration opens to the internet, from the official",
+    "AWS plugin, installed from the marketplace. For explained findings, run `khonsu plugin analyze aws exposure`.",
+    "Build the graph from the saved responses in the AWS plugin's tests/fixture, or",
+    "from a real account with a read-only profile (see examples/README.md)."
+  ],
+  "queries": {
+    "open_groups": {
+      "cypher": [
+        "MATCH (c:Cidr)-[a:ALLOWS]->(g:SecurityGroup)",
+        "RETURN g.name AS group, c.cidr AS source, a.protocol AS protocol, a.ports AS ports",
+        "ORDER BY group, ports"
+      ]
+    },
+    "internet_rules": { "cypher": ["MATCH (c:Cidr {cidr: '0.0.0.0/0'})-[a:ALLOWS]->(g:SecurityGroup)", "RETURN count(a) AS rules"] },
+    "exposure": { "cypher": ["MATCH (c:Cidr)-[a:ALLOWS]->(g:SecurityGroup)<-[p:PROTECTED_BY]-(i:Instance)", "WHERE $group", "RETURN c, a, g, p, i"] },
+    "roles": { "cypher": ["MATCH (i:Instance)-[:ASSUMES]->(r:Role)", "RETURN i.name AS instance, i.state AS state, r.name AS role", "ORDER BY instance"] },
+    "lateral": { "cypher": ["MATCH (from:SecurityGroup)-[a:ALLOWS]->(to:SecurityGroup)", "RETURN from, a, to"] }
+  },
+  "filters": { "group": { "on": "open_groups", "column": "group", "match": "g.name" } },
+  "root": { "type": "column", "children": [
+    { "type": "row", "children": [
+      {
+        "id": "intro",
+        "type": "text",
+        "title": "Internet exposure",
+        "text": "Security groups that let an address range in, the instances behind them, and the roles those instances can use. Pick a security group to narrow the graph.",
+        "size": { "weight": 9 }
+      },
+      { "type": "card", "query": "internet_rules", "title": "Rules open to 0.0.0.0/0", "tone": "warning", "size": { "weight": 3 } }
+    ] },
+    { "type": "row", "children": [
+      { "type": "table", "query": "open_groups", "size": { "weight": 5 } },
+      { "type": "graph", "query": "exposure", "caption": "name", "size": { "weight": 7 } }
+    ] },
+    { "type": "row", "children": [
+      { "type": "table", "query": "roles" },
+      { "type": "graph", "query": "lateral", "caption": "name" }
+    ] }
+  ] }
+}

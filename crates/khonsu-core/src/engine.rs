@@ -109,9 +109,9 @@ pub enum OpenError {
     NotEmpty(PathBuf),
     #[error("{0} does not exist")]
     Missing(PathBuf),
-    /// Written by a HawDB before 0.31, whose formats the pinned HawDB rejects
+    /// Written by a HawDB before 0.46, whose formats the pinned HawDB rejects
     /// and does not migrate; `graph rebuild` makes it again from its data sources.
-    #[error("{} was written by an older HawDB (before 0.31), which HawDB {} cannot read. Rebuild it from its data sources with `khonsu graph rebuild --db {}`; the old files are kept beside it", .0.display(), crate::HAWDB_VERSION, .0.display())]
+    #[error("{} was written by an older HawDB (before 0.46), which HawDB {} cannot read. Rebuild it from its data sources with `khonsu graph rebuild --db {}`; the old files are kept beside it", .0.display(), crate::HAWDB_VERSION, .0.display())]
     OldFormat(PathBuf),
     #[error("cannot open graph: {message}")]
     Engine { message: String, hint: Option<String> },
@@ -312,7 +312,8 @@ impl Graph {
         let mut graph = Self::open_inner(path, mode, program)?;
         // HawDB reads storage on the first statement, and only then refuses
         // an older format: 0.25 reads no relational codec 0.12–0.24 wrote,
-        // and 0.31 (persistent format version 2) no graph 0.25–0.29 wrote.
+        // 0.31 no graph 0.25–0.29 wrote, and 0.46 (persistent format
+        // version 10) none before it.
         // Other failures are left for the queries that follow to report.
         if let Err(HawDBError::UnsupportedStorageFormat(_)) = graph.db.query_sql("SELECT 1") {
             return Err(OpenError::OldFormat(graph.path));
@@ -378,6 +379,7 @@ impl Graph {
     }
 
     fn open_database(path: &Path, mode: AccessMode) -> Result<Database, OpenError> {
+        crate::compression::install();
         let config = DatabaseConfig {
             read_only: mode == AccessMode::ReadOnly,
             // HawDB 0.20+ repairs a torn WAL tail on open by default, which
@@ -416,7 +418,7 @@ impl Graph {
     /// Runs a statement that may only read, whatever the graph was opened
     /// with. It runs in a HawDB read transaction, over a snapshot with no
     /// writer, so a statement that writes is refused (kind `read_only`) by the
-    /// engine and not by anything that reads the text. Dashboards, checks and
+    /// engine and not by anything that reads the text. Pages, checks and
     /// commands that come through the window run here.
     pub fn run_read(
         &mut self,

@@ -1,0 +1,43 @@
+{
+  "name": "KhonsuGraph",
+  "id": "app.khonsugraph",
+  "version": "0.4.0",
+  "build": 1,
+  "nsh": ">=0.10",
+  "window": {
+    "title": "KhonsuGraph",
+    "defaultSize": {
+      "width": 1440,
+      "height": 900
+    },
+    "minSize": {
+      "width": 960,
+      "height": 600
+    },
+    "titleBar": {
+      "style": "hidden"
+    }
+  },
+  "dependencies": {
+    "khonsugraph-native": {
+      "path": "ext/khonsugraph-native"
+    },
+    "nsh-graph": "^0.7.0",
+    "nsh-icon": "^0.2.5",
+    "nsh-icon-lucide": "^0.2.5"
+  },
+  "theme": "theme.json",
+  "icon": "assets/logo.png",
+  "fileTypes": [
+    {
+      "name": "KhonsuGraph Page",
+      "extensions": [
+        "page"
+      ],
+      "mimeTypes": [
+        "text/x-khonsugraph-page"
+      ],
+      "role": "editor"
+    }
+  ]
+}
