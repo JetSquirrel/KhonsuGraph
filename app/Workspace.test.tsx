@@ -161,6 +161,38 @@ test("workspace: an error is shown as HawDB reported it, and explain shows the p
   expect(app.enabled("id:view-table")).toBe(false);
 });
 
+test("workspace: a Cypher tab in concepts mode reads the ontology's words, says what it ran, and refuses what the graph does not hold", async () => {
+  const app = await workspace();
+  await newTab(app);
+  const text = "MATCH (p)-[:member_of]->(o:Organization) RETURN p.name AS person, o.name AS company ORDER BY person";
+  await app.paste("id:query-editor", { text });
+  await app.waitUntil(() => app.value("id:query-editor") === text && app.enabled("id:run-query"));
+  // As written, the graph has no such label: nothing comes back, and nothing says why.
+  await app.press("id:run-query");
+  await app.waitFor("text:0 rows");
+  expect(app.shows("id:results-semantic")).toBe(false);
+  // In concepts mode it runs as this graph's labels and types.
+  await app.press("id:query-semantic");
+  await app.waitFor("text:Concepts mode: concepts and relationships become this graph's labels and types; the run only reads");
+  await app.press("id:run-query");
+  await app.waitFor("id:results-semantic");
+  expect(app.shows("text:Ran as: Organization → Company · member_of → WORKS_AT")).toBe(true);
+  expect(app.shows("text:Ada") && app.shows("text:Acme")).toBe(true);
+  expect(app.value("id:query-editor")).toBe(text);
+  // Explain plans the statement that would run.
+  await app.press("id:explain-query");
+  await app.waitFor("id:plan");
+  // A concept nothing in the graph holds is refused, not answered with no rows.
+  await app.clear("id:query-editor");
+  await app.type("id:query-editor", "MATCH (l:Location) RETURN l");
+  await app.press("id:run-query");
+  await app.waitFor("id:query-error");
+  expect(app.shows("text:the graph holds nothing of Location")).toBe(true);
+  // SQL has no concepts mode.
+  await newTab(app, "new-sql");
+  expect(app.shows("id:query-semantic")).toBe(false);
+});
+
 test("workspace: tabs open and close, and the last query tab stays", async () => {
   const app = await workspace();
   const before = tabCount(app);

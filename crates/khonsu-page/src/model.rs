@@ -21,8 +21,9 @@
 //! * a `query` holds one statement, `cypher` or `sql`, that only reads. Text of
 //!   any kind may be a list of lines.
 //! * JSON has no comments: a page and a query say what they are for in `about`.
-//! * a `filter` picks a value on a `table`'s row or a `graph`'s node, for the
-//!   queries that read `$name` (see `filter.rs`).
+//! * a Cypher query marked `"semantic": true` names concepts and relationships
+//!   of the ontology in place of labels and types (see `semantic.rs`);
+//!   `ontology` names more ontology and mapping files, beside the page.
 //! * `findings` shows an investigation report, the file `report` names beside
 //!   the page.
 //!
@@ -127,6 +128,10 @@ pub struct Spec {
     /// from the page's own folder.
     pub report: Option<String>,
     pub report_at: At,
+    /// Ontology and mapping files or folders its semantic queries also read,
+    /// as written: paths from the page's own folder.
+    pub ontology: Vec<String>,
+    pub ontology_at: At,
     pub queries: Vec<Query>,
     /// Every block, in the order the page reads.
     pub blocks: Vec<Block>,
@@ -140,6 +145,9 @@ pub struct Query {
     /// while the page has diagnostics.
     pub text: String,
     pub language: Language,
+    /// The text names the ontology's concepts and relationships: it is
+    /// rewritten into the graph's labels and types before it runs.
+    pub semantic: bool,
     pub at: At,
 }
 
@@ -369,6 +377,13 @@ impl Reader {
                     self.spec.report = self.string(member);
                     self.spec.report_at = member.value.at;
                 }
+                "ontology" => {
+                    self.spec.ontology_at = member.value.at;
+                    self.spec.ontology = match &member.value.value {
+                        Value::List(_) => self.strings(member).unwrap_or_default(),
+                        _ => self.string(member).into_iter().collect(),
+                    };
+                }
                 "queries" => {
                     for query in self.object(&member.value, "queries") {
                         let query = self.query(query);
@@ -376,7 +391,7 @@ impl Reader {
                     }
                 }
                 "root" => root = Some(&member.value),
-                other => self.say(member.at, format!("Unknown key {other:?}; a page holds format, version, title, about, timezone, report, queries, filters and root")),
+                other => self.say(member.at, format!("Unknown key {other:?}; a page holds format, version, title, about, report, ontology, queries and root")),
             }
         }
         match root {
@@ -388,6 +403,7 @@ impl Reader {
 
     fn query(&mut self, member: &Member) -> Query {
         let mut statement = None;
+        let mut semantic = None;
         let what = format!("query {:?}", member.key);
         let before = self.diagnostics.len();
         for part in self.object(&member.value, &what) {
@@ -398,8 +414,15 @@ impl Reader {
                     self.lines(part);
                     continue;
                 }
+                "semantic" => {
+                    match part.value.value {
+                        Value::Bool(value) => semantic = value.then_some(part.at),
+                        _ => self.say(part.value.at, "semantic is true or false"),
+                    }
+                    continue;
+                }
                 other => {
-                    self.say(part.at, format!("A query holds cypher or sql, and about; unknown key {other:?}"));
+                    self.say(part.at, format!("A query holds cypher or sql, about and semantic; unknown key {other:?}"));
                     continue;
                 }
             };
@@ -419,7 +442,10 @@ impl Reader {
         // A flawed query still joins the page, with no text, so its mistake
         // does not come back from every block that shows it.
         let (language, text) = statement.unwrap_or((Language::Cypher, String::new()));
-        Query { name: member.key.clone(), text, language, at: member.at }
+        if let Some(at) = semantic.filter(|_| language == Language::Sql) {
+            self.say(at, format!("{what} is SQL; only a Cypher query can be semantic"));
+        }
+        Query { name: member.key.clone(), text, language, semantic: semantic.is_some(), at: member.at }
     }
 
     fn size(&mut self, member: &Member) -> Option<Size> {
@@ -713,22 +739,25 @@ mod tests {
         one(r#""root": {"type": "findings"}"#, "report");
         one(r#""root": {"title": "x"}"#, "needs a type");
         one(r#""root": {"type": "text", "title": "x", "size": 3}"#, "size is");
-        one(r#""timezone": "Mars", "root": {"type": "text", "title": "x"}"#, "Unknown timezone");
+        one(r#""filters": {}, "root": {"type": "text", "title": "x"}"#, "Unknown key");
+        one(r#""queries": {"q": {"sql": "SELECT 1 AS one", "semantic": true}}, "root": {"type": "card", "query": "q"}"#, "only a Cypher query");
+        one(r#""queries": {"q": {"cypher": "MATCH (n) RETURN n", "semantic": "yes"}}, "root": {"type": "graph", "query": "q"}"#, "semantic is true or false");
         one(&format!(r#"{QUERIES} "root": {{"type": "row", "children": [{{"type": "table", "query": "q"}}, {{"type": "table", "query": "q"}}]}}"#), "id of its own");
         one(&format!(r#"{QUERIES} "root": {{"type": "graph", "query": "q", "colors": {{"a": "good"}}}}"#), "set color");
     }
 
     #[test]
-    fn a_filter_names_a_block_that_can_be_picked_on() {
-        let with = |filter: &str, block: &str| mistakes(&format!(r#""queries": {{"q": {{"cypher": "MATCH (n) RETURN n"}}, "r": {{"cypher": "MATCH (n) WHERE $f RETURN n"}}}}, "filters": {{{filter}}}, "root": {{"type": "row", "children": [{block}, {{"type": "table", "query": "r"}}]}}"#));
-        let table = r#"{"type": "table", "query": "q"}"#;
-        assert!(with(r#""f": {"on": "q", "column": "n", "match": "n.x"}"#, table).is_empty());
-        assert!(with(r#""f": {"on": "zz", "column": "n", "match": "n.x"}"#, table)[0].contains("no block has that id"));
-        assert!(with(r#""f": {"on": "q", "column": "n", "match": "n.x"}"#, r#"{"type": "card", "query": "q"}"#)[0].contains("picked on a table or a graph"));
-        assert!(with(r#""f": {"on": "q", "column": "x"}"#, table)[0].contains("\"match\": \"n.x\""));
-        assert!(with(r#""f": {"on": "q", "match": "n.x"}"#, table)[0].contains("needs column"));
-        assert!(with("", table)[0].contains("no filter of that name"));
-        assert!(with(r#""f": {"on": "q", "column": "n", "match": "n.x"}, "a b": {"on": "q", "column": "n"}"#, table)[0].contains("letters, digits"));
+    fn a_query_may_be_in_the_ontologys_words() {
+        let spec = read(&page(
+            r#""ontology": ["ontology", "more.mapping.json"],
+            "queries": {"d": {"cypher": "MATCH (d:Device) RETURN d", "semantic": true}, "p": {"cypher": "MATCH (p) RETURN p", "semantic": false}},
+            "root": {"type": "row", "children": [{"type": "graph", "query": "d"}, {"type": "graph", "query": "p"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(spec.ontology, ["ontology", "more.mapping.json"]);
+        assert_eq!(spec.queries.iter().map(|q| q.semantic).collect::<Vec<_>>(), [true, false]);
+        let one_path = read(&page(r#""ontology": "ontology", "root": {"type": "text", "title": "x"}"#)).unwrap();
+        assert_eq!(one_path.ontology, ["ontology"]);
     }
 
     #[test]

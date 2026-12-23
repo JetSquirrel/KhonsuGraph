@@ -40,6 +40,8 @@ export interface QueryResult {
   elapsed_ms: number;
   /** Present when any cell holds a node or relationship. */
   graph?: GraphData;
+  /** Present when the query was in the ontology's words. */
+  semantic?: Meaning;
 }
 
 export interface LabelInfo {
@@ -67,6 +69,29 @@ export interface GraphSchema {
   labels: LabelInfo[];
   relationship_types: RelationshipTypeInfo[];
   tables: TableInfo[];
+}
+
+/** A concept or relationship of the ontology that the open graph holds (`khonsu_core::ontology::Held`). */
+export interface Held {
+  name: string;
+  description: string;
+  /** The graph's labels, or relationship types, a query in its name reads. */
+  holds: string[];
+  draft: boolean;
+}
+
+/** What the open graph's labels and relationship types mean (`khonsu_core::ontology::Overview`). */
+export interface Ontology {
+  labels: Record<string, string[]>;
+  types: Record<string, string[]>;
+  concepts: Held[];
+  relationships: Held[];
+}
+
+/** What a query in the ontology's words ran as (`khonsu_core::semantic::Prepared`). */
+export interface Meaning {
+  statement: string;
+  replacements: { written: string; kind: string; means: string; became: string[] }[];
 }
 
 export interface HistoryEntry {

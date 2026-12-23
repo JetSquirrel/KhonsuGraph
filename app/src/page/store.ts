@@ -107,19 +107,8 @@ export interface Result {
 
 export interface SpecInfo {
   title: string | null;
-  /** The zone its times are shown in, as said to the reader; `null` when it sets none. */
-  timezone: string | null;
-  queries: { name: string; language: Language; text: string }[];
-  filters: { name: string; block: string; column: string; multiple: boolean }[];
-}
-
-/** What a filter has picked. */
-export interface Pick {
-  column: string;
-  expr: string | null;
-  values: Json[];
-  /** The values as a chip shows them. */
-  text?: string[];
+  /** `ran`: the statement a query in the ontology's words was rewritten into for this graph. */
+  queries: { name: string; language: Language; text: string; ran?: string | null }[];
 }
 
 export interface Comment {

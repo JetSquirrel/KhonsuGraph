@@ -275,6 +275,4 @@ khonsu open --cypher "MATCH (n) RETURN n LIMIT 50" --run
 khonsu open --state [case.page] [--active]
 ```
 
-`page new` prints `{file, report, findings}` and never writes over a file. `page check` success: `{file, ok, report, warnings: [...], queries: [{name, language, line, rows, columns: [{name, type}], graph?: {nodes, relationships, sampled_rows?}}], filters: [{name, block, column, match, queries}], blocks: [{id, type, lines, query?, ...}]}`. Comments live in `FILE.comments.json` beside the page. `open --state` reports the window's graph and its tabs, including each query tab's text and result summary (columns, counts, first 20 rows, or the error), and each page's blocks, failures and picks.
-
-`page presence` remains available for older clients. Its `delivered` field reports delivery of the message, and the current window no longer shows presence markers.
+`page new` prints `{file, report, findings}` and never writes over a file. `page check` success: `{file, ok, report, warnings: [...], queries: [{name, language, line, semantic?: {statement, replacements, drafts}, rows, columns: [{name, type}], graph?: {nodes, relationships, sampled_rows?}}], blocks: [{id, type, lines, query?, ...}]}`. Comments live in `FILE.comments.json` beside the page. `open --state` reports the window's graph and its tabs, including each query tab's text and result summary (columns, counts, first 20 rows, or the error), and each page's blocks and failures.

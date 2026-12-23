@@ -5,7 +5,7 @@
 //! ```text
 //! src/syntax.rs    JSON that knows where each value was written
 //! src/model.rs     what a page means, checked without a graph
-//! src/filter.rs    filters: a click's pick, as `$name` predicates
+//! src/semantic.rs  queries in the ontology's words, rewritten for the graph they run on
 //! src/report.rs    what a `findings` block shows of a report, and a page drafted from one
 //! src/check.rs     `khonsu page check`: run every query read-only, check columns
 //! src/comments.rs  review threads on blocks, kept beside the page
@@ -19,6 +19,7 @@ pub mod model;
 pub mod presence;
 pub mod remote;
 pub mod report;
+pub mod semantic;
 pub mod syntax;
 
 pub use model::{Block, Diagnostic, Layout, Query, Spec};

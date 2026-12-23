@@ -6,7 +6,7 @@ import { batch, setColorScheme, signal } from "nsh";
 import { call, NativeError } from "../native";
 import { tr, trf } from "../i18n";
 import { forgetLabels, registerLabels } from "../canvas/palette";
-import type { GraphInfo, GraphSchema, HistoryEntry, QueryStats, Source } from "../types";
+import type { GraphInfo, GraphSchema, HistoryEntry, Ontology, QueryStats, Source } from "../types";
 
 // ---------------------------------------------------------------------------------------------------------
 // State
@@ -15,6 +15,8 @@ import type { GraphInfo, GraphSchema, HistoryEntry, QueryStats, Source } from ".
 export const graph = signal<GraphInfo | null>(null);
 export const schema = signal<GraphSchema | null>(null);
 export const schemaError = signal<string | null>(null);
+/** What the open graph's labels and types mean by the ontology library; `null` until read, or when it cannot be. */
+export const ontology = signal<Ontology | null>(null);
 /** The open graph's data sources. */
 export const sources = signal<Source[]>([]);
 /** The open graph's query history, most recent first. */
@@ -108,6 +110,7 @@ async function setGraph(next: GraphInfo | null): Promise<void> {
     graph.set(next);
     schema.set(null);
     schemaError.set(null);
+    ontology.set(null);
     lastQuery.set(null);
   });
   void reloadLists();
@@ -190,6 +193,8 @@ export async function reloadSchema() {
   } catch (error) {
     schemaError.set((error as NativeError).message);
   }
+  // What the labels mean follows what labels there are. The sidebar reads without it.
+  ontology.set(await call<Ontology>("graph.ontology").catch(() => null));
 }
 
 /** Sources and history belong to the open graph; reads both again, and the recent graphs. */

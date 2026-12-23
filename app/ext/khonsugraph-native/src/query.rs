@@ -10,11 +10,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use khonsu_core::ontology::Library;
+use khonsu_core::semantic::{self, Prepared};
 use khonsu_core::settings::{self, HistoryEntry};
 use khonsu_core::{util, Language};
 use serde_json::{json, Value as Json};
 
-use crate::{arg, db, error_json, json as to_json, unknown, Reply};
+use crate::{arg, db, error_json, error_of, json as to_json, unknown, Reply};
 
 /// The last result of each query tab that asked for it to be kept (`query.run`'s `keep`), by the tab's
 /// id: an export writes the values HawDB gave, not what survived the trip to the window and back.
@@ -24,19 +26,38 @@ fn kept<T>(f: impl FnOnce(&mut HashMap<u64, Arc<khonsu_core::QueryResult>>) -> T
     f(KEPT.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(HashMap::new))
 }
 
+/// A Cypher statement in the ontology's words, as it runs on the open graph: concepts and relationships
+/// become the labels and types that hold them here, and the result is checked against the graph. Fails
+/// with kind `not_investigable` when the graph holds nothing of a concept, `invalid_query` when the
+/// statement cannot match.
+fn prepared(language: Language, text: &str) -> Result<Prepared, String> {
+    if language != Language::Cypher {
+        return Err(error_of("usage", "only Cypher can be written in the ontology's words"));
+    }
+    let schema = db::schema().map_err(error_json)?;
+    semantic::prepare(&Library::load(&[]), &schema, text).map_err(|refused| error_of(refused.kind(), refused))
+}
+
 pub fn call(method: &str, args: &Json) -> Reply {
     match method {
-        // {language, text, readOnly?, keep?} → QueryResult with `cells`, each row's cells as the grid's
-        // text. Recorded in the graph's history either way. `keep` is a tab's id: its result stays here
-        // for `query.exportCsv` until the tab runs again or is forgotten.
+        // {language, text, readOnly?, semantic?, keep?} → QueryResult with `cells`, each row's cells as
+        // the grid's text. Recorded in the graph's history either way. `keep` is a tab's id: its result
+        // stays here for `query.exportCsv` until the tab runs again or is forgotten. With `semantic` the
+        // text is in the ontology's words (see `prepared`): it only reads, and the answer's `semantic`
+        // holds the `statement` that ran and each replacement.
         "query.run" => {
             let language: Language = arg(args, "language")?;
             let text: String = arg(args, "text")?;
             let keep: Option<u64> = arg(args, "keep")?;
-            let result = if arg::<Option<bool>>(args, "readOnly")?.unwrap_or(false) {
-                db::run_read(language, &text, db::MAX_ROWS)
-            } else {
-                db::run(language, &text)
+            let meaning = match arg::<Option<bool>>(args, "semantic")?.unwrap_or(false) {
+                true => Some(prepared(language, &text)),
+                false => None,
+            };
+            let result = match &meaning {
+                Some(Ok(ready)) => db::run_read(language, &ready.statement, db::MAX_ROWS).map_err(error_json),
+                Some(Err(refused)) => Err(refused.clone()),
+                None if arg::<Option<bool>>(args, "readOnly")?.unwrap_or(false) => db::run_read(language, &text, db::MAX_ROWS).map_err(error_json),
+                None => db::run(language, &text).map_err(error_json),
             };
             if let Some(graph) = db::current() {
                 let _ = settings::push_history(HistoryEntry { language, text: text.trim().to_string(), graph: graph.path, at: util::unix_now(), ok: result.is_ok() });
@@ -44,8 +65,11 @@ pub fn call(method: &str, args: &Json) -> Reply {
             if let Some(tab) = keep {
                 kept(|results| results.remove(&tab));
             }
-            let result = Arc::new(result.map_err(error_json)?);
+            let result = Arc::new(result?);
             let mut answer = to_json(&*result)?;
+            if let Some(Ok(ready)) = &meaning {
+                answer["semantic"] = to_json(ready)?;
+            }
             answer["cells"] = json!(result.rows.iter().map(|row| row.iter().map(cell_text).collect::<Vec<_>>()).collect::<Vec<_>>());
             if let Some(tab) = keep {
                 kept(|results| results.insert(tab, result));
@@ -57,7 +81,15 @@ pub fn call(method: &str, args: &Json) -> Reply {
             let max_rows = arg::<Option<usize>>(args, "maxRows")?.unwrap_or(db::MAX_ROWS);
             to_json(&db::run_read(arg(args, "language")?, &arg::<String>(args, "text")?, max_rows).map_err(error_json)?)
         }
-        "query.explain" => Ok(json!(db::explain(arg(args, "language")?, &arg::<String>(args, "text")?).map_err(error_json)?)),
+        // {language, text, semantic?} → the plan, of the rewritten statement when `semantic`.
+        "query.explain" => {
+            let language: Language = arg(args, "language")?;
+            let mut text: String = arg(args, "text")?;
+            if arg::<Option<bool>>(args, "semantic")?.unwrap_or(false) {
+                text = prepared(language, &text)?.statement;
+            }
+            Ok(json!(db::explain(language, &text).map_err(error_json)?))
+        }
         // {keep, path} → null. Writes the tab's kept result to `path` as CSV: every loaded row.
         "query.exportCsv" => {
             let tab: u64 = arg(args, "keep")?;

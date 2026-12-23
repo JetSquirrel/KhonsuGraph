@@ -68,13 +68,14 @@ export function BlockPanel(props: { store: PageStore; block: Block; cardSize: nu
 }
 
 /**
- * The query a block shows, as written.
+ * The query a block shows: as written, or for one in the ontology's words as it ran on this graph, so it
+ * runs as it stands in a query tab.
  */
 function BlockQuery(props: { store: PageStore; block: Block }) {
   const store = props.store;
   const written = () => store.spec()?.queries.find((q) => q.name === props.block.query);
   const language = () => written()?.language ?? "cypher";
-  const text = () => (written()?.text ?? "").trim();
+  const text = () => (written()?.ran ?? written()?.text ?? "").trim();
   return (
     // Headed as the block's face is, so turning to the query does not move the title.
     <View class="flex-1 min-h-0 gap-2 pt-3" style={{ paddingHorizontal: CARD_INSET, paddingBottom: CARD_INSET }}>

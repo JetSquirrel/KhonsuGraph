@@ -1,4 +1,7 @@
 //! Running a spec: reading it and its report, running its queries, and preparing what each block draws.
+//!
+//! A query in the ontology's words (`khonsu_page::semantic`) runs as the statement it was rewritten
+//! into for the open graph; one the graph cannot answer fails with the reason, like any other query.
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -46,6 +49,8 @@ pub struct Run {
     pub report: Option<Result<ReportView, String>>,
     /// The successful query results by query name, for the blocks that draw them directly.
     pub results: HashMap<String, Arc<Ran>>,
+    /// The statement each semantic query ran as, by query name.
+    pub ran_as: HashMap<String, String>,
 }
 
 /// Read, parse, validate, run, prepare. Blocking — it holds the graph for as long as the
@@ -70,6 +75,7 @@ pub fn load(path: &Path) -> Run {
                 blocks: Vec::new(),
                 report: None,
                 results: HashMap::new(),
+                ran_as: HashMap::new(),
             };
         }
     };
@@ -78,15 +84,29 @@ pub fn load(path: &Path) -> Run {
     // it has been shown to read and nothing else: opening a file someone sent
     // must not be what runs its `DROP` or `COPY … TO`.
     // The check is on the statement as written; the engine refuses a write as well.
+    // What the semantic queries read: the library, and the graph's own labels and types.
+    let meaning = khonsu_page::semantic::used(&spec)
+        .then(|| Ok::<_, String>((khonsu_page::semantic::library(path, &spec)?, crate::db::schema().map_err(|e| e.message)?)));
     let mut outcomes: Outcomes = HashMap::new();
+    let mut ran_as = HashMap::new();
     for query in &spec.queries {
-        let outcome = match model::writing_keyword(query.language, &query.text) {
-            Some(word) => Err(Words::keyed("page.query_writes", &[&query.name, &word])),
-            None => match crate::query::run(query.language, &query.text) {
-                Ok(QueryOutcome::Rows(result)) => Ok(Arc::new(Ran::new(result))),
-                Err(e) => Err(Words::plain(format!("{e:#}"))),
+        let statement = match (&meaning, model::writing_keyword(query.language, &query.text)) {
+            (_, Some(word)) => Err(Words::keyed("page.query_writes", &[&query.name, &word])),
+            (Some(Ok((library, schema))), None) => match khonsu_page::semantic::statement(library, schema, query) {
+                Ok(Some(ready)) => {
+                    ran_as.insert(query.name.clone(), ready.statement.clone());
+                    Ok(ready.statement)
+                }
+                Ok(None) => Ok(query.text.clone()),
+                Err(refused) => Err(Words::plain(refused.to_string())),
             },
+            (Some(Err(message)), None) if query.semantic => Err(Words::plain(message.clone())),
+            _ => Ok(query.text.clone()),
         };
+        let outcome = statement.and_then(|statement| match crate::query::run(query.language, &statement) {
+            Ok(QueryOutcome::Rows(result)) => Ok(Arc::new(Ran::new(result))),
+            Err(e) => Err(Words::plain(format!("{e:#}"))),
+        });
         outcomes.insert(query.name.clone(), outcome);
     }
 
@@ -115,6 +135,7 @@ pub fn load(path: &Path) -> Run {
         blocks,
         report,
         results,
+        ran_as,
     }
 }
 
@@ -177,6 +198,31 @@ mod tests {
             assert!(crate::query::run(khonsu_core::Language::Cypher, write).is_err(), "{write}");
         }
         assert_eq!(total(&load(&path)), "4");
+
+        // A query in the ontology's words runs as the labels of this graph, by the mapping beside the page;
+        // a concept the graph holds nothing of fails that query alone, and says so.
+        std::fs::create_dir_all(dir.join("ontology")).unwrap();
+        std::fs::write(
+            dir.join("ontology/orders.mapping.json"),
+            r#"{"format": "khonsu-mapping", "version": 1, "id": "orders", "revision": "1", "labels": [{"label": "Order", "concept": "Event"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("meaning.page"),
+            r#"{"format": "khonsu-page", "version": 1, "ontology": "ontology",
+                "queries": {"events": {"cypher": "MATCH (e:Event) RETURN count(e) AS n", "semantic": true},
+                            "places": {"cypher": "MATCH (l:Location) RETURN count(l) AS n", "semantic": true},
+                            "plain": {"cypher": "MATCH (o:Order) RETURN count(o) AS n"}},
+                "root": {"type": "row", "children": [{"type": "card", "query": "events"}, {"type": "card", "query": "places"}, {"type": "card", "query": "plain"}]}}"#,
+        )
+        .unwrap();
+        let meaning = load(&dir.join("meaning.page"));
+        assert_eq!(meaning.spec_error, None);
+        assert_eq!(meaning.results["events"].result.rows[0][0], "4");
+        assert_eq!(meaning.ran_as["events"], "MATCH (e:Order) RETURN count(e) AS n");
+        assert!(!meaning.results.contains_key("places") && meaning.results.contains_key("plain"));
+        assert!(format!("{:?}", meaning.blocks[1]).contains("the graph holds nothing of Location"), "{:?}", meaning.blocks[1]);
+        assert!(!meaning.ran_as.contains_key("plain"));
 
         // A spec whose query says it writes does not validate: nothing of it runs.
         let one = |query: &str, block: &str| format!(r#"{{"format": "khonsu-page", "version": 1, "queries": {{"q": {{"cypher": "{query}"}}}}, "root": {{"type": "card", "query": "{block}"}}}}"#);

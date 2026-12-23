@@ -18,7 +18,8 @@ test("sidebar schema lists labels, relationship types and their counts", async (
   // Three people, two companies.
   const texts = app.texts();
   expect(texts[texts.indexOf("Person") + 1]).toBe("3");
-  expect(texts[texts.indexOf("Company") + 1]).toBe("2");
+  // A company is an Organization by the test mapping, said between its name and its count.
+  expect(texts.slice(texts.indexOf("Company") + 1, texts.indexOf("Company") + 3)).toEqual(["Organization", "2"]);
   // No tables in this graph, so no heading for them.
   expect(app.shows("text:Tables")).toBe(false);
 });
@@ -52,6 +53,28 @@ test("sidebar sample query button shows on hover and runs a sample, which lands 
   await app.press("id:clear-history");
   await app.waitFor("text:No queries yet");
   expect(app.shows("id:history-0")).toBe(false);
+});
+
+test("sidebar says what labels and types mean, and a concept queries every label that holds it", async () => {
+  const app = await start();
+  await app.waitFor("id:concept-Organization");
+  expect(app.shows("text:Concepts")).toBe(true);
+  const texts = app.texts();
+  expect(texts[texts.indexOf("→ WORKS_AT") + 1]).toBe("member_of");
+  // A person is no concept here: nothing is said of the label, and no concept is listed for it.
+  expect(texts[texts.indexOf("Person") + 1]).toBe("3");
+  expect(app.shows("id:concept-Person")).toBe(false);
+  // What extends a concept holds it too: an Organization is an Agent.
+  expect(app.shows("id:concept-Agent")).toBe(true);
+  await app.press("id:concept-Organization");
+  await app.waitFor("text:Company  2");
+  // Its sample is in the ontology's words, and runs as this graph's label.
+  await app.hover("id:concept-Organization");
+  await app.press("id:concept-Organization-run");
+  await app.waitFor("id:results-semantic");
+  expect(app.shows("text:Ran as: Organization → Company")).toBe(true);
+  expect(app.value("id:query-editor")).toBe("MATCH (n:Organization)\nRETURN n\nLIMIT 100");
+  expect(app.texts().some((t) => t.startsWith("(:Company Acme"))).toBe(true);
 });
 
 test("sidebar refresh reads the schema again", async () => {

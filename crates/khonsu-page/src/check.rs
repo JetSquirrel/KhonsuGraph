@@ -3,7 +3,8 @@
 //! As in DuckLocal: read, validate, then run each query read-only — the way
 //! opening the page runs it — and compare every
 //! block's columns with the ones the query returned. One run reports every
-//! mistake it finds.
+//! mistake it finds. A query in the ontology's words (`semantic.rs`) is
+//! rewritten for this graph first; one the graph cannot answer fails here.
 //!
 //! HawDB results carry no declared column types, so a column's type is what
 //! its values were: `number`, `text`, `boolean`, `node`, `relationship`,
@@ -12,6 +13,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use khonsu_core::semantic::Prepared;
 use khonsu_core::{Graph, Language, QueryOptions, QueryResult};
 use serde_json::{json, Map, Value as Json};
 
@@ -113,13 +115,45 @@ pub fn check_source(path: &str, source: &str, graph: &mut Graph, summary: bool) 
     let mut failures = Vec::new();
     let mut results: HashMap<String, QueryResult> = HashMap::new();
     let mut columns: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    // What the semantic queries read: the library, and the graph's own labels and types.
+    let mut prepared: HashMap<String, Prepared> = HashMap::new();
+    let meaning = if crate::semantic::used(&spec) {
+        match crate::semantic::library(Path::new(path), &spec) {
+            Ok(library) => match graph.schema() {
+                Ok(schema) => Some((library, schema)),
+                Err(error) => {
+                    failures.push(format!("{path}: the graph's schema: {}", error.message));
+                    None
+                }
+            },
+            Err(message) => {
+                diagnostics.push(Diagnostic { at: spec.ontology_at, message });
+                None
+            }
+        }
+    } else {
+        None
+    };
     for query in &spec.queries {
         // Empty or writing queries already have their diagnostic; running
         // them would only say it again.
         if query.text.trim().is_empty() || model::writing_keyword(query.language, &query.text).is_some() {
             continue;
         }
-        match graph.run_read(query.language, &query.text, &Map::new(), QueryOptions { max_rows: CHECK_ROWS }) {
+        let mut text = query.text.as_str();
+        if query.semantic {
+            // Without a library or a schema nothing can be said of the query; that is already said.
+            let Some((library, schema)) = &meaning else { continue };
+            match crate::semantic::statement(library, schema, query) {
+                Ok(Some(ready)) => text = &prepared.entry(query.name.clone()).or_insert(ready).statement,
+                Ok(None) => {}
+                Err(refused) => {
+                    failures.push(format!("{path}:{}: query {:?}: {refused}", query.at.line, query.name));
+                    continue;
+                }
+            }
+        }
+        match graph.run_read(query.language, text, &Map::new(), QueryOptions { max_rows: CHECK_ROWS }) {
             Ok(result) => {
                 columns.insert(query.name.clone(), columns_of(&result));
                 results.insert(query.name.clone(), result);
@@ -193,6 +227,9 @@ pub fn check_source(path: &str, source: &str, graph: &mut Graph, summary: bool) 
                 "language": match q.language { Language::Cypher => "cypher", Language::Sql => "sql" },
                 "line": q.at.line,
             });
+            if let Some(ready) = prepared.get(&q.name) {
+                entry["semantic"] = json!({"statement": ready.statement, "replacements": ready.replacements, "drafts": ready.drafts});
+            }
             if let Some(result) = results.get(&q.name) {
                 entry["rows"] = json!(result.row_count);
                 entry["elapsed_ms"] = json!(result.elapsed_ms);

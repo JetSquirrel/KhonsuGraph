@@ -23,6 +23,10 @@ mkdir -p "$KHONSU_CONFIG_DIR"
 export KHONSU_TEST_SECRETS="$work/secrets.json"
 cargo run --quiet -p khonsugraph-native --example test_graph -- "$KHONSU_TEST_GRAPH"
 printf '{"recent":["%s"],"last_opened":"%s","values":{"language":"en","update_check":"off"}}\n' "$KHONSU_TEST_GRAPH" "$KHONSU_TEST_GRAPH" > "$KHONSU_CONFIG_DIR/settings.json"
+# What the graph's labels mean, for the tests of concepts: a company is an Organization, working at one is
+# being a member of it. A person is left unmapped, as most labels of a new graph are.
+mkdir -p "$KHONSU_CONFIG_DIR/ontology"
+printf '%s\n' '{"format": "khonsu-mapping", "version": 1, "id": "people-test", "revision": "1", "labels": [{"label": "Company", "concept": "Organization"}], "relationship_types": [{"type": "WORKS_AT", "relationship": "member_of"}]}' > "$KHONSU_CONFIG_DIR/ontology/people.mapping.json"
 # The source tests sync CSV files with the built-in CSV plugin. A plugin runs in its own folder, so the sample
 # tables beside it are `csv/assets.csv` and `csv/links.csv` to a source's form.
 cargo build --quiet -p khonsu-plugin-csv

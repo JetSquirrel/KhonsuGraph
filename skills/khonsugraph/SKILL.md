@@ -128,9 +128,8 @@ A page is a JSON file you write from what an investigation found; the window dra
   - `table` shows its query's rows. `card` shows the first row's first column, or `value`; `note` is words or `{"column": "name"}`; `tone` is `accent`, `good`, `warning` or `critical`.
   - `text` is Markdown. `steps` numbers its `items`: what to do next, first thing first.
 - **Queries** hold one statement that only reads, `cypher` or `sql`. Text of any length may be a list of lines.
-- **Filters** let the person pick a value by clicking a table's row or a graph's node: `on` is that block's id, `column` the column or node property picked. A query reads it as `$name`, a condition for its `WHERE` (`WHERE $service AND s.tier = 'backend'`): true for every row while nothing is picked. Cypher compares `match`; SQL compares `column`, which the query must have. The picking block's own query never narrows. `"multiple": true` gathers values click by click.
-- **`timezone`** (`"Asia/Hong_Kong"`, `"UTC"`, `"local"`, `"+08:00"`): times a query returns *with an offset* are shown in that zone. A time without one is shown as written, so have the script that makes the CSV write offsets.
-- There are no charts, functions, conditionals or other block types; say so instead of faking it.
+- **`"semantic": true`** on a Cypher query reads it in the ontology's words, as `khonsu query --semantic` does: `(d:Device)` and `[:runs_on]` become the labels and types that hold them in the graph the page runs on. Use it when the page should work on graphs whose sources name things differently. `"ontology": "folder"` (or a list) names more ontology and mapping files, in the page's folder or below. A concept the graph holds nothing of fails `page check` rather than draw an empty block.
+- There are no charts, filters, functions, conditionals or other block types; say so instead of faking it.
 
 Always validate: `khonsu page check FILE --db DIR` runs every query read-only, types columns from their values (`number`, `text`, `node`, `relationship`, `list`, `map`, `mixed`, `null`), compares every block's names with the columns returned and the report's findings. It exits 2 with every mistake at `file:line`, and 1 when a query fails; `warnings` names queries that return no rows, so a block that would be empty is said before anyone opens the page. Fix everything before showing the page.
 

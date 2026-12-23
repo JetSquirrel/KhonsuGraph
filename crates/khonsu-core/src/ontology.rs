@@ -919,6 +919,52 @@ fn shortest(start: &str, max_hops: usize, reached: impl Fn(&str) -> bool, edges:
     Vec::new()
 }
 
+/// A concept or relationship a graph holds, and the labels or types that hold it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub name: String,
+    pub description: String,
+    /// The graph's labels (or relationship types) a query in its name reads, sorted.
+    pub holds: Vec<String>,
+    /// A draft definition, or held only through draft mappings.
+    pub draft: bool,
+}
+
+/// What a graph's labels and relationship types mean, for the window's sidebar.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Overview {
+    /// Each mapped label the graph has, and the concepts it is.
+    pub labels: BTreeMap<String, Vec<String>>,
+    /// Each mapped relationship type the graph has, and the relationships it is.
+    pub types: BTreeMap<String, Vec<String>>,
+    /// The concepts some label of the graph holds, by name.
+    pub concepts: Vec<Held>,
+    pub relationships: Vec<Held>,
+    pub problems: Vec<Problem>,
+}
+
+/// What of `library` the graph described by `schema` holds.
+pub fn overview(library: &Library, schema: &GraphSchema) -> Overview {
+    let present_labels: BTreeSet<&str> = schema.labels.iter().filter(|l| l.count > 0).map(|l| l.name.as_str()).collect();
+    let present_types: BTreeSet<&str> = schema.relationship_types.iter().filter(|t| t.count > 0).map(|t| t.name.as_str()).collect();
+    let meanings = |names: &BTreeSet<&str>, of: &dyn Fn(&str) -> Vec<String>| -> BTreeMap<String, Vec<String>> {
+        names.iter().map(|name| (name.to_string(), of(name))).filter(|(_, means)| !means.is_empty()).collect()
+    };
+    let held = |name: &str, description: &str, status: Status, holders: Vec<(String, Mapped)>, present: &BTreeSet<&str>| -> Option<Held> {
+        let holders: Vec<(String, Mapped)> = holders.into_iter().filter(|(holder, _)| present.contains(holder.as_str())).collect();
+        let draft = status == Status::Draft || holders.iter().all(|(_, mapped)| mapped.status == Status::Draft);
+        let holds: BTreeSet<String> = holders.into_iter().map(|(holder, _)| holder).collect();
+        (!holds.is_empty()).then(|| Held { name: name.into(), description: description.into(), holds: holds.into_iter().collect(), draft })
+    };
+    Overview {
+        labels: meanings(&present_labels, &|label| library.label(label).iter().map(|m| m.to.clone()).collect()),
+        types: meanings(&present_types, &|rel_type| library.rel_type(rel_type).iter().map(|m| m.to.clone()).collect()),
+        concepts: library.concepts().filter_map(|c| held(&c.value.name, &c.value.description, c.value.status, library.labels_for(&c.value.name), &present_labels)).collect(),
+        relationships: library.relationships().filter_map(|r| held(&r.value.name, &r.value.description, r.value.status, library.types_for(&r.value.name), &present_types)).collect(),
+        problems: library.problems.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,6 +998,24 @@ mod tests {
             relationship_types: vec![rel("RAN_ON", &[("Process", "Host")]), rel("STARTED", &[("User", "Process")]), rel("SPAWNED", &[("Process", "Process")])],
             tables: vec![],
         }
+    }
+
+    #[test]
+    fn an_overview_says_what_the_graphs_labels_and_types_mean() {
+        let seen = overview(&library(MAPPING), &schema());
+        // Labels the graph has and a mapping names; `IP` is mapped but absent, `Technique` present but unmapped.
+        assert_eq!(seen.labels.keys().collect::<Vec<_>>(), ["Host", "Process", "User"]);
+        assert_eq!(seen.labels["Host"], ["Device"]);
+        assert_eq!(seen.types["RAN_ON"], ["runs_on"]);
+        assert!(!seen.types.contains_key("SPAWNED"));
+        // A concept is held by what is mapped to it or to what extends it.
+        let concept = |name: &str| seen.concepts.iter().find(|c| c.name == name);
+        assert_eq!(concept("Device").unwrap().holds, ["Host"]);
+        assert_eq!(concept("Asset").unwrap().holds, ["Host"]);
+        assert_eq!(concept("Entity").unwrap().holds, ["Host", "Process", "User"]);
+        assert!(concept("IPAddress").is_none() && concept("Location").is_none());
+        assert!(concept("Device").unwrap().draft, "its only mapping is a draft");
+        assert_eq!(seen.relationships.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["acts_on", "runs_on"]);
     }
 
     #[test]

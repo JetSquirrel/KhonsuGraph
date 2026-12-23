@@ -71,7 +71,7 @@ fn run_json(path: &Path, run: &Run) -> Json {
         "specError": null,
         "spec": {
             "title": spec.title,
-            "queries": spec.queries.iter().map(|q| json!({"name": q.name, "language": q.language, "text": q.text})).collect::<Vec<_>>(),
+            "queries": spec.queries.iter().map(|q| json!({"name": q.name, "language": q.language, "text": q.text, "ran": run.ran_as.get(&q.name)})).collect::<Vec<_>>(),
         },
         "root": spec.root,
         "blocks": run.blocks,
@@ -119,9 +119,10 @@ fn diagnose(source: &str) -> Vec<Json> {
 pub fn call(method: &str, args: &Json) -> Reply {
     match method {
         // {path} → {specError} when the spec does not read, parse or validate, otherwise
-        // {specError: null, spec: {title, queries}, root, blocks, report: {shown} | {error} | null,
+        // {specError: null, spec: {title, queries: [{name, language, text, ran}]}, root, blocks, report: {shown} | {error} | null,
         // results: {query: {id, columns: [{name, kind}], rows, truncated, graph?}}, commentsFile}.
-        // Reads the spec and runs its queries, read-only.
+        // Reads the spec and runs its queries, read-only. A query's `ran` is the statement a semantic
+        // query was rewritten into for this graph, null for any other.
         "page.load" => {
             let path = PathBuf::from(path_arg(args)?);
             Ok(run_json(&path, &run::load(&path)))

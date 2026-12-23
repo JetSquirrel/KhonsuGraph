@@ -51,6 +51,13 @@ pub fn call(method: &str, args: &Json) -> Reply {
         }
         "graph.current" => Ok(db::current().as_ref().map(info).unwrap_or(Json::Null)),
         "graph.schema" => to_json(&db::schema().map_err(error_json)?),
+        // {} → what the open graph's labels and relationship types mean, by the ontology library
+        // (`khonsu_core::ontology::Overview`): {labels: {label: [concept]}, types: {type: [relationship]},
+        // concepts: [{name, description, holds, draft}], relationships: the same, problems}.
+        "graph.ontology" => {
+            let schema = db::schema().map_err(error_json)?;
+            to_json(&khonsu_core::ontology::overview(&khonsu_core::ontology::Library::load(&[]), &schema))
+        }
         // The open graph's sources and history, and the recent graphs.
         "graph.lists" => {
             let current = db::current().map(|g| g.path);

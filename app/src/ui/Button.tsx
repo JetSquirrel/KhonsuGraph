@@ -42,6 +42,8 @@ export interface ButtonProps {
   trailingIcon?: IconName;
   disabled?: boolean;
   selected?: boolean;
+  /** More than the label says, shown on hover. */
+  tooltip?: string;
   /** Layout from the caller: flex, width, margins. */
   class?: string;
   testID?: string;
@@ -57,6 +59,7 @@ export function Button(props: ButtonProps) {
       disabled={props.disabled}
       selected={props.selected}
       testID={props.testID}
+      tooltip={props.tooltip ? <Tooltip text={props.tooltip} /> : undefined}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       class={`${BASE} ${SIZE[s()].box} ${SURFACE[v()]} ${props.class ?? ""}`}
     >
