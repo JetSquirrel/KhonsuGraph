@@ -380,7 +380,41 @@ impl Library {
                 library.types.entry(mapping.rel_type.clone()).or_default().push(mapped);
             }
         }
+        library.problems.extend(library.conflicts());
         library
+    }
+
+    /// What loads but reads two ways: a label or type mapped to different
+    /// meanings, and a synonym that is another definition's name (the name
+    /// wins in [`resolve`]).
+    fn conflicts(&self) -> Vec<Problem> {
+        let mut out = Vec::new();
+        for (what, mappings) in [("label", &self.labels), ("type", &self.types)] {
+            for (name, mapped) in mappings {
+                let meanings: BTreeSet<&str> = mapped.iter().map(|m| m.to.as_str()).collect();
+                if meanings.len() > 1 {
+                    let by: Vec<String> = mapped.iter().map(|m| format!("{} by {}", m.to, m.mapping)).collect();
+                    out.push(Problem { file: None, message: format!("{what} {name} is mapped to {}; it is read as all of them", by.join(" and ")) });
+                }
+            }
+        }
+        let names: BTreeMap<String, (&str, &str)> = self
+            .concepts
+            .values()
+            .map(|c| (plain(&c.value.name), ("concept", c.value.name.as_str())))
+            .chain(self.relationships.values().map(|r| (plain(&r.value.name), ("relationship", r.value.name.as_str()))))
+            .collect();
+        let synonyms = self
+            .concepts
+            .values()
+            .flat_map(|c| c.value.synonyms.iter().map(move |s| ("concept", c.value.name.as_str(), s)))
+            .chain(self.relationships.values().flat_map(|r| r.value.synonyms.iter().map(move |s| ("relationship", r.value.name.as_str(), s))));
+        for (kind, owner, synonym) in synonyms {
+            if let Some((other_kind, other)) = names.get(&plain(synonym)).filter(|(_, other)| !other.eq_ignore_ascii_case(owner)) {
+                out.push(Problem { file: None, message: format!("the synonym {synonym:?} of {kind} {owner} is the name of {other_kind} {other}; the word means {other}") });
+            }
+        }
+        out
     }
 
     pub fn concept(&self, name: &str) -> Option<&Declared<Concept>> {
@@ -486,6 +520,20 @@ impl Library {
         }
         out.into_iter().collect()
     }
+
+    /// The draft mappings behind `labels` and `types` of a graph:
+    /// `mapping:label:<label>` and `mapping:type:<type>`.
+    pub fn mapping_drafts(&self, labels: &[String], types: &[String]) -> Vec<String> {
+        let draft = |mapped: &[Mapped]| mapped.iter().any(|m| m.status == Status::Draft);
+        let mut out = BTreeSet::new();
+        for label in labels.iter().filter(|label| draft(self.label(label))) {
+            out.insert(format!("mapping:label:{label}"));
+        }
+        for rel_type in types.iter().filter(|rel_type| draft(self.rel_type(rel_type))) {
+            out.insert(format!("mapping:type:{rel_type}"));
+        }
+        out.into_iter().collect()
+    }
 }
 
 /// How a word was understood.
@@ -498,62 +546,134 @@ pub struct Match {
     /// `name`, `synonym`, `label` (a graph label mapped to it) or `type`.
     pub via: String,
     pub status: Status,
+    /// The singular form that matched, when the word was a plural
+    /// (`accounts` matches as `account`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub singular: Option<String>,
+}
+
+fn plain(text: &str) -> String {
+    text.trim().to_lowercase().replace(['-', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The singular forms `word` may be a plural of, most likely first: the last
+/// word of `ip addresses` is the one made plural.
+fn singulars(word: &str) -> Vec<String> {
+    let (head, last) = match word.rsplit_once(' ') {
+        Some((head, last)) => (format!("{head} "), last),
+        None => (String::new(), word),
+    };
+    let mut out = Vec::new();
+    if last.len() > 3 && !last.ends_with("ss") {
+        if let Some(stem) = last.strip_suffix("ies") {
+            out.push(format!("{head}{stem}y"));
+        }
+        if let Some(stem) = last.strip_suffix("es") {
+            out.push(format!("{head}{stem}"));
+        }
+        if let Some(stem) = last.strip_suffix('s') {
+            out.push(format!("{head}{stem}"));
+        }
+    }
+    out
 }
 
 /// What `word` means in the library: a concept or relationship by name or
 /// synonym, or a label or relationship type a mapping gives a meaning.
-/// Case and the difference between spaces, `-` and `_` are ignored.
+/// Case, repeated spaces and the difference between spaces, `-` and `_` are
+/// ignored. A word that is a definition's name, or a label or type, means that:
+/// another definition's synonym that happens to be the same word is dropped
+/// (`uses` is ATT&CK's `uses`, not `acts_on`, whose synonym it is). A plural
+/// that matches nothing is tried as a singular (`accounts`).
 pub fn resolve(library: &Library, word: &str) -> Vec<Match> {
-    let plain = |text: &str| text.trim().to_lowercase().replace(['-', '_'], " ");
     let wanted = plain(word);
+    let out = resolve_plain(library, &wanted);
+    if !out.is_empty() || wanted.is_empty() {
+        return out;
+    }
+    for singular in singulars(&wanted) {
+        let out = resolve_plain(library, &singular);
+        if !out.is_empty() {
+            return out.into_iter().map(|m| Match { singular: Some(singular.clone()), ..m }).collect();
+        }
+    }
+    Vec::new()
+}
+
+fn resolve_plain(library: &Library, wanted: &str) -> Vec<Match> {
+    let wanted = wanted.to_string();
     let mut out = BTreeSet::new();
+    let m = |kind: &str, name: &str, via: String, status: Status| Match { kind: kind.into(), name: name.into(), via, status, singular: None };
     for c in library.concepts() {
         let concept = &c.value;
         if plain(&concept.name) == wanted {
-            out.insert(Match { kind: "concept".into(), name: concept.name.clone(), via: "name".into(), status: concept.status });
+            out.insert(m("concept", &concept.name, "name".into(), concept.status));
         } else if concept.synonyms.iter().any(|s| plain(s) == wanted) {
-            out.insert(Match { kind: "concept".into(), name: concept.name.clone(), via: "synonym".into(), status: concept.status });
+            out.insert(m("concept", &concept.name, "synonym".into(), concept.status));
         }
     }
     for r in library.relationships() {
         let relationship = &r.value;
         if plain(&relationship.name) == wanted {
-            out.insert(Match { kind: "relationship".into(), name: relationship.name.clone(), via: "name".into(), status: relationship.status });
+            out.insert(m("relationship", &relationship.name, "name".into(), relationship.status));
         } else if relationship.synonyms.iter().any(|s| plain(s) == wanted) {
-            out.insert(Match { kind: "relationship".into(), name: relationship.name.clone(), via: "synonym".into(), status: relationship.status });
+            out.insert(m("relationship", &relationship.name, "synonym".into(), relationship.status));
         }
     }
     for (label, mapped) in &library.labels {
         if plain(label) == wanted {
-            for m in mapped {
-                out.insert(Match { kind: "concept".into(), name: m.to.clone(), via: format!("label:{label}"), status: m.status });
+            for mapped in mapped {
+                out.insert(m("concept", &mapped.to, format!("label:{label}"), mapped.status));
             }
         }
     }
     for (rel_type, mapped) in &library.types {
         if plain(rel_type) == wanted {
-            for m in mapped {
-                out.insert(Match { kind: "relationship".into(), name: m.to.clone(), via: format!("type:{rel_type}"), status: m.status });
+            for mapped in mapped {
+                out.insert(m("relationship", &mapped.to, format!("type:{rel_type}"), mapped.status));
             }
         }
+    }
+    // A name, label or type beats another definition's synonym.
+    let named: BTreeSet<(String, String)> = out.iter().filter(|m| m.via != "synonym").map(|m| (m.kind.clone(), m.name.clone())).collect();
+    if !named.is_empty() {
+        out.retain(|m| m.via != "synonym" || named.contains(&(m.kind.clone(), m.name.clone())));
     }
     out.into_iter().collect()
 }
 
-/// Names close to `word`, for "did you mean".
+/// Names close to `word`, for "did you mean": concepts, relationships, their
+/// synonyms, and mapped labels and types, each once whatever its case.
 pub fn suggestions(library: &Library, word: &str) -> Vec<String> {
     let wanted = word.trim().to_lowercase();
     let mut scored: Vec<(usize, String)> = library
         .concepts()
         .flat_map(|c| std::iter::once(c.value.name.clone()).chain(c.value.synonyms.clone()))
-        .chain(library.relationships().map(|r| r.value.name.clone()))
+        .chain(library.relationships().flat_map(|r| std::iter::once(r.value.name.clone()).chain(r.value.synonyms.clone())))
         .chain(library.labels.keys().cloned())
+        .chain(library.types.keys().cloned())
         .map(|name| (crate::util::edit_distance(&wanted, &name.to_lowercase()), name))
         .filter(|(distance, name)| *distance <= (name.len() / 3).max(2))
         .collect();
-    scored.sort();
-    scored.dedup_by(|a, b| a.1 == b.1);
+    // Prefer a declared name over a lower-case synonym of the same spelling.
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())).then_with(|| a.1.cmp(&b.1)));
+    let mut seen = BTreeSet::new();
+    scored.retain(|(_, name)| seen.insert(name.to_lowercase()));
     scored.into_iter().take(5).map(|(_, name)| name).collect()
+}
+
+/// The concept `word` names: a concept's own name, or else the one concept
+/// its synonyms, labels and plural forms mean. `Err` holds the concepts it
+/// may mean when there are several, and is empty when there are none.
+pub fn concept_for(library: &Library, word: &str) -> Result<String, Vec<String>> {
+    if let Some(concept) = library.concept(word) {
+        return Ok(concept.value.name.clone());
+    }
+    let concepts: BTreeSet<String> = resolve(library, word).into_iter().filter(|m| m.kind == "concept").map(|m| m.name).collect();
+    match concepts.len() {
+        1 => Ok(concepts.into_iter().next().expect("one")),
+        _ => Err(concepts.into_iter().collect()),
+    }
 }
 
 /// Whether a graph holds what a question about `terms` needs.
@@ -869,6 +989,51 @@ mod tests {
         assert!(names("ran_on").contains(&"relationship:runs_on:type:RAN_ON".to_string()));
         assert!(names("blorp").is_empty());
         assert_eq!(suggestions(&library, "devise"), ["Device"]);
+    }
+
+    #[test]
+    fn a_name_beats_a_synonym_and_plurals_are_read_as_singulars() {
+        let mut read = Read::default();
+        read.ontologies.push((Source { origin: "builtin".into(), file: None }, OntologyFile::parse(CORE).unwrap()));
+        let pack = r#"{"format": "khonsu-ontology", "version": 1, "id": "pack", "revision": "1",
+            "concepts": [{"name": "Technique"}],
+            "relationships": [{"name": "accessed", "from": "Process", "to": "Entity"}]}"#;
+        read.ontologies.push((Source { origin: "test".into(), file: None }, OntologyFile::parse(pack).unwrap()));
+        read.mappings.push((Source { origin: "test".into(), file: None }, MappingFile::parse(MAPPING).unwrap()));
+        let library = Library::build(read);
+        let names = |word: &str| resolve(&library, word).into_iter().map(|m| format!("{}:{}:{}", m.kind, m.name, m.via)).collect::<Vec<_>>();
+        // `accessed` is the pack's relationship; core's acts_on synonym of the same word is dropped, and reported.
+        assert_eq!(names("accessed"), ["relationship:accessed:name"]);
+        assert!(library.problems.iter().any(|p| p.message.contains("\"accessed\" of relationship acts_on")), "{:?}", library.problems);
+        // A label and a synonym meaning the same concept both stay.
+        assert_eq!(names("host").len(), 2);
+        // Plurals, of one word or the last of several.
+        assert_eq!(names("accounts"), ["concept:Account:name"]);
+        assert_eq!(names("techniques"), ["concept:Technique:name"]);
+        assert_eq!(names("processes"), ["concept:Process:label:Process", "concept:Process:name"]);
+        assert_eq!(names("IP  addresses"), ["concept:IPAddress:synonym"]);
+        assert_eq!(resolve(&library, "accounts")[0].singular.as_deref(), Some("account"));
+        assert!(resolve(&library, "account")[0].singular.is_none());
+        assert!(names("address").contains(&"concept:Location:synonym".to_string()));
+        // A word for one concept, or for none or several.
+        assert_eq!(concept_for(&library, "user"), Ok("Account".to_string()));
+        assert_eq!(concept_for(&library, "hosts"), Ok("Device".to_string()));
+        assert_eq!(concept_for(&library, "blorp"), Err(vec![]));
+        // Suggestions name each spelling once.
+        let hots = suggestions(&library, "hots");
+        assert!(hots.contains(&"Host".to_string()) && !hots.contains(&"host".to_string()), "{hots:?}");
+    }
+
+    #[test]
+    fn a_label_mapped_two_ways_is_reported() {
+        let mut read = Read::default();
+        read.ontologies.push((Source { origin: "builtin".into(), file: None }, OntologyFile::parse(CORE).unwrap()));
+        read.mappings.push((Source { origin: "test".into(), file: None }, MappingFile::parse(MAPPING).unwrap()));
+        let other = r#"{"format": "khonsu-mapping", "version": 1, "id": "other", "revision": "1", "labels": [{"label": "Host", "concept": "Account"}]}"#;
+        read.mappings.push((Source { origin: "test".into(), file: None }, MappingFile::parse(other).unwrap()));
+        let library = Library::build(read);
+        assert!(library.problems.iter().any(|p| p.message == "label Host is mapped to Device by lab and Account by other; it is read as all of them"), "{:?}", library.problems);
+        assert_eq!(concept_for(&library, "Host"), Err(vec!["Account".to_string(), "Device".to_string()]));
     }
 
     #[test]

@@ -2,7 +2,7 @@
   "format": "khonsu-ontology",
   "version": 1,
   "id": "khonsu-core",
-  "revision": "0.1.0",
+  "revision": "0.1.1",
   "description": "The investigation primitives every domain shares: who and what is involved, what identifies them, what happened, and where. Domain packs extend these concepts; they do not change them.",
   "concepts": [
     { "name": "Entity", "status": "certified", "description": "Anything an investigation follows: a party, an account, a thing, a place or a digital object.", "synonyms": ["thing", "object"] },
@@ -30,7 +30,7 @@
     { "name": "member_of", "status": "certified", "from": "Agent", "to": "Organization", "description": "The party belongs to the organization.", "synonyms": ["belongs to", "works for"] },
     { "name": "holds", "status": "certified", "from": "Agent", "to": "Account", "description": "The party holds or controls the account.", "synonyms": ["owns account", "controls"] },
     { "name": "owns", "status": "certified", "from": "Agent", "to": "Asset", "description": "The party owns or operates the asset.", "synonyms": ["operates"] },
-    { "name": "acts_on", "status": "certified", "from": "Account", "to": "Entity", "description": "The account did something to, or with, the entity.", "synonyms": ["uses", "accessed"] },
+    { "name": "acts_on", "status": "certified", "from": "Account", "to": "Entity", "description": "The account did something to, or with, the entity.", "synonyms": ["used", "accessed"] },
     { "name": "runs_on", "status": "certified", "from": "Process", "to": "Device", "description": "The process runs on the device.", "synonyms": ["ran on", "executes on"] },
     { "name": "started", "status": "certified", "from": "Process", "to": "Process", "description": "The process started the other process.", "synonyms": ["spawned", "parent of"] },
     { "name": "communicated_with", "status": "certified", "from": "Entity", "to": "Identifier", "description": "The entity sent to or received from the address.", "synonyms": ["connected to", "contacted"] },

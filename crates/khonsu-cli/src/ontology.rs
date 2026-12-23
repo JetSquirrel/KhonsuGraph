@@ -123,6 +123,9 @@ pub(crate) fn prepare(path: &Path, text: &str, semantic: bool, extra: &[PathBuf]
         match khonsu_core::semantic::rewrite(&library, &schema, text) {
             Ok(rewritten) => {
                 report["replacements"] = json!(rewritten.replacements);
+                if !rewritten.kept.is_empty() {
+                    report["kept"] = json!(rewritten.kept);
+                }
                 report["drafts"] = json!(rewritten.drafts);
                 rewritten.text
             }
@@ -185,11 +188,8 @@ fn describe(args: DescribeArgs) -> Result<Value, CliError> {
     let count_of = |label: &str| counts.as_ref().map(|s| s.labels.iter().find(|l| l.name == label).map_or(0, |l| l.count));
 
     if let Some(name) = &args.concept {
-        let declared = library.concept(name).ok_or_else(|| {
-            let mut err = CliError::new("not_found", format!("no concept {name:?}"));
-            err.detail = Box::new(json!({ "suggestions": ontology::suggestions(&library, name) }));
-            err
-        })?;
+        let named = concept_named(&library, name)?;
+        let declared = library.concept(&named).expect("a concept concept_for found");
         let concept = &declared.value;
         let ancestors = library.ancestors(&concept.name);
         let relationships = |outgoing: bool| -> Vec<Value> {
@@ -345,34 +345,50 @@ fn path(args: PathArgs) -> Result<Value, CliError> {
         return Err(CliError::usage(format!("--max-hops must be 1 to {MAX_HOPS}")));
     }
     let library = Library::load(&args.library.ontology);
-    for name in [&args.from, &args.to] {
-        if library.concept(name).is_none() {
-            let mut err = CliError::new("not_found", format!("no concept {name:?}; `khonsu graph ontology resolve {name}` says what it may mean"));
-            err.detail = Box::new(json!({ "suggestions": ontology::suggestions(&library, name) }));
-            return Err(err);
-        }
-    }
-    let declared = ontology::declared_paths(&library, &args.from, &args.to, args.max_hops);
+    let (from, to) = (concept_named(&library, &args.from)?, concept_named(&library, &args.to)?);
+    let declared = ontology::declared_paths(&library, &from, &to, args.max_hops);
     let relationships: Vec<String> = declared.iter().flat_map(|p| p.steps.iter().map(|s| s.via.clone())).collect();
     let mut out = merge(
         header(&library),
         json!({
-            "from": args.from,
-            "to": args.to,
+            "from": from,
+            "to": to,
             "max_hops": args.max_hops,
             "declared": declared,
-            "drafts": library.drafts(&[args.from.clone(), args.to.clone()], &relationships),
+            "drafts": library.drafts(&[from.clone(), to.clone()], &relationships),
         }),
     );
     if let Some(db) = &args.db {
         let schema = schema(db)?;
-        let found = ontology::graph_paths(&library, &schema, &args.from, &args.to, args.max_hops);
+        let found = ontology::graph_paths(&library, &schema, &from, &to, args.max_hops);
         out["graph"] = json!({
             "db": db,
-            "from_labels": library.labels_for(&args.from).into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
-            "to_labels": library.labels_for(&args.to).into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
+            "from_labels": library.labels_for(&from).into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
+            "to_labels": library.labels_for(&to).into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
             "paths": found,
         });
+        // A graph path rests on the mappings of the labels and types it walks.
+        let labels: Vec<String> = found.iter().flat_map(|p| p.steps.iter().flat_map(|s| [s.from.clone(), s.to.clone()])).collect();
+        let types: Vec<String> = found.iter().flat_map(|p| p.steps.iter().map(|s| s.via.clone())).collect();
+        let means: Vec<String> = found.iter().flat_map(|p| p.steps.iter().filter_map(|s| s.means.clone())).collect();
+        let mut drafts: std::collections::BTreeSet<String> = serde_json::from_value(out["drafts"].take()).unwrap_or_default();
+        drafts.extend(library.drafts(&[], &means));
+        drafts.extend(library.mapping_drafts(&labels, &types));
+        out["drafts"] = json!(drafts);
     }
     Ok(out)
+}
+
+/// The concept `word` names, by name, synonym, label or plural; `not_found`
+/// with suggestions when it names none, `ambiguous` when it names several.
+fn concept_named(library: &Library, word: &str) -> Result<String, CliError> {
+    ontology::concept_for(library, word).map_err(|candidates| {
+        let mut err = if candidates.is_empty() {
+            CliError::new("not_found", format!("no concept {word:?}; `khonsu graph ontology resolve {word}` says what it may mean"))
+        } else {
+            CliError::new("ambiguous", format!("{word:?} may mean {}; name one", candidates.join(" or ")))
+        };
+        err.detail = Box::new(if candidates.is_empty() { json!({ "suggestions": ontology::suggestions(library, word) }) } else { json!({ "candidates": candidates }) });
+        err
+    })
 }

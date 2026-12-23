@@ -8,7 +8,14 @@ itself, so it can be written in any language and cannot corrupt a graph.
 The official plugins are worked examples: `plugins/csv` (local files), [`sql`](https://github.com/JetSquirrel/khonsugraph-marketplace/tree/main/plugins/sql) (a database), [`aws`](https://github.com/JetSquirrel/khonsugraph-marketplace/tree/main/plugins/aws) (a cloud account through the `aws` CLI) and
 [`neo4j`](https://github.com/JetSquirrel/khonsugraph-marketplace/tree/main/plugins/neo4j/README.md) (another graph database); all but `plugins/csv` are in the marketplace repository. The smallest complete
 plugin is `examples/plugins/folders`, about a hundred lines of Python with no
-dependencies.
+dependencies. To start your own, copy `examples/plugins/python-template`:
+it speaks the protocol, and you replace `check()` and `records()`. As it
+stands it reads one JSON file of nodes and edges, with lists and maps kept as
+property values.
+
+A plugin is for a system that is synced again and again. Every change to its
+files needs the person's approval again, so for data a script makes once,
+write CSV files and sync them with the built-in `csv` plugin instead.
 
 Protocol version 1 is experimental and may change before 1.0.
 

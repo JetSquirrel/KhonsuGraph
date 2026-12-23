@@ -371,7 +371,23 @@ pub struct Replacement {
 pub struct Rewritten {
     pub text: String,
     pub replacements: Vec<Replacement>,
+    /// Names that are also a concept or relationship but were left as
+    /// written, because the graph has a label or type of that name that
+    /// means something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Kept>,
     pub drafts: Vec<String>,
+}
+
+/// A label or type left as written although it names a concept or relationship.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub written: String,
+    /// `label` or `type`.
+    pub kind: String,
+    /// The concept or relationship of the same name, which it was not read as.
+    pub concept: String,
+    pub reason: String,
 }
 
 /// Why a statement could not be rewritten.
@@ -400,6 +416,7 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
     let mut missing = BTreeSet::new();
     let (mut concepts, mut relationships) = (Vec::new(), Vec::new());
     let mut draft_mappings = BTreeSet::new();
+    let mut kept: BTreeMap<String, Kept> = BTreeMap::new();
     for chain in chains(text) {
         for node in &chain.nodes {
             // `(n:A:B)` is already a union; each part is widened, and the
@@ -410,7 +427,28 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
             let mut union: Vec<String> = Vec::new();
             let mut changed = false;
             for name in &node.labels {
-                match library.concept(&name.text) {
+                // A label the graph holds keeps the meaning the graph gives it
+                // unless a mapping says it is exactly this concept: an ICIJ `Entity`
+                // label is a company (an Organization), not every record.
+                let concept = library.concept(&name.text).filter(|concept| {
+                    let concept = &concept.value.name;
+                    let own = present_labels.contains(name.text.as_str()) && !library.label(&name.text).iter().any(|m| m.to.eq_ignore_ascii_case(concept));
+                    if own {
+                        let meaning: Vec<&str> = library.label(&name.text).iter().map(|m| m.to.as_str()).collect();
+                        kept.insert(name.text.clone(), Kept {
+                            written: name.text.clone(),
+                            kind: "label".into(),
+                            concept: concept.clone(),
+                            reason: if meaning.is_empty() {
+                                format!("the graph has a label {} that no mapping says is the concept {concept}, so it was left as written", name.text)
+                            } else {
+                                format!("the graph has a label {} mapped to {}, not the concept {concept}, so it was left as written", name.text, meaning.join(", "))
+                            },
+                        });
+                    }
+                    !own
+                });
+                match concept {
                     Some(concept) => {
                         let concept = concept.value.name.clone();
                         let mapped_labels: Vec<(String, _)> = library
@@ -458,6 +496,24 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
             let mut changed = false;
             for name in &rel.types {
                 match library.relationship(&name.text) {
+                    Some(relationship)
+                        if present_types.contains(name.text.as_str())
+                            && !library.rel_type(&name.text).iter().any(|m| m.to.eq_ignore_ascii_case(&relationship.value.name)) =>
+                    {
+                        let meaning: Vec<&str> = library.rel_type(&name.text).iter().map(|m| m.to.as_str()).collect();
+                        let relationship = &relationship.value.name;
+                        kept.insert(name.text.clone(), Kept {
+                            written: name.text.clone(),
+                            kind: "type".into(),
+                            concept: relationship.clone(),
+                            reason: if meaning.is_empty() {
+                                format!("the graph has a relationship type {} that no mapping says is the relationship {relationship}, so it was left as written", name.text)
+                            } else {
+                                format!("the graph has a relationship type {} mapped to {}, not the relationship {relationship}, so it was left as written", name.text, meaning.join(", "))
+                            },
+                        });
+                        union.push(name.text.clone());
+                    }
                     Some(relationship) if !present_types.contains(name.text.as_str()) => {
                         let relationship = relationship.value.name.clone();
                         let mapped_types: Vec<(String, _)> = library
@@ -502,7 +558,7 @@ pub fn rewrite(library: &Library, schema: &GraphSchema, text: &str) -> Result<Re
     }
     let mut drafts: BTreeSet<String> = library.drafts(&concepts, &relationships).into_iter().collect();
     drafts.extend(draft_mappings);
-    Ok(Rewritten { text: out, replacements: replacements.into_values().collect(), drafts: drafts.into_iter().collect() })
+    Ok(Rewritten { text: out, replacements: replacements.into_values().collect(), kept: kept.into_values().collect(), drafts: drafts.into_iter().collect() })
 }
 
 /// Something a statement asks that the graph cannot match, or that costs
@@ -658,6 +714,42 @@ mod tests {
         let text = "MATCH (u:User {name: 'x:Device'})-[:STARTED]->(p) // (:Device)\nRETURN count(p) AS n";
         let rewritten = rewrite(&library(), &schema(), text).unwrap();
         assert_eq!(rewritten.text, text);
+    }
+
+    #[test]
+    fn a_label_the_graph_holds_keeps_the_meaning_the_graph_gives_it() {
+        // ICIJ Offshore Leaks has an `Entity` label for companies: `(e:Entity)`
+        // must count those, not every record mapped to anything.
+        let mapping = r#"{"format": "khonsu-mapping", "version": 1, "id": "icij", "revision": "1",
+            "labels": [{"label": "Entity", "concept": "Organization"}, {"label": "Officer", "concept": "Person"},
+                       {"label": "Location", "concept": "Location"}, {"label": "Organization", "concept": "Organization"}],
+            "relationship_types": [{"type": "officer_of", "relationship": "member_of"}, {"type": "owns", "relationship": "member_of"}]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("icij.mapping.json");
+        std::fs::write(&file, mapping).unwrap();
+        let library = Library::load_only(&[file]);
+        let label = |name: &str| LabelInfo { name: name.into(), count: 1, properties: vec![] };
+        let rel = |name: &str| RelationshipTypeInfo { name: name.into(), count: 1, properties: vec![], patterns: vec![] };
+        let schema = GraphSchema {
+            node_count: 4,
+            relationship_count: 2,
+            labels: vec![label("Entity"), label("Officer"), label("Location"), label("Organization"), label("Event")],
+            relationship_types: vec![rel("officer_of"), rel("owns")],
+            tables: vec![],
+        };
+        let rewritten = rewrite(&library, &schema, "MATCH (e:Entity)<-[:owns]-(o:Agent) RETURN count(e)").unwrap();
+        assert_eq!(rewritten.text, "MATCH (e:Entity)<-[:owns]-(o:Entity:Officer:Organization) RETURN count(e)");
+        let kept: Vec<(&str, &str)> = rewritten.kept.iter().map(|k| (k.kind.as_str(), k.written.as_str())).collect();
+        assert_eq!(kept, [("label", "Entity"), ("type", "owns")]);
+        assert!(rewritten.kept[0].reason.contains("mapped to Organization"), "{:?}", rewritten.kept);
+        // A label of the concept's name that a mapping says is that concept is still widened.
+        let rewritten = rewrite(&library, &schema, "MATCH (o:Organization) RETURN o").unwrap();
+        assert_eq!(rewritten.text, "MATCH (o:Entity:Organization) RETURN o");
+        assert!(rewritten.kept.is_empty());
+        // An unmapped label of a concept's name is the graph's own, left alone.
+        let rewritten = rewrite(&library, &schema, "MATCH (e:Event) RETURN e").unwrap();
+        assert_eq!(rewritten.text, "MATCH (e:Event) RETURN e");
+        assert_eq!(rewritten.kept.len(), 1);
     }
 
     #[test]

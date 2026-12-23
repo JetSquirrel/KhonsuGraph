@@ -1,0 +1,10 @@
+{
+  "format": "khonsu-ontology",
+  "version": 1,
+  "id": "endpoint",
+  "revision": "0.1.0",
+  "description": "What endpoint telemetry such as Sysmon records between processes, beyond what the core ontology says: one process opening another.",
+  "relationships": [
+    { "name": "opened", "from": "Process", "to": "Entity", "description": "The process opened a handle to the entity, such as Sysmon event 10 (ProcessAccess) records: how a credential dumper reads LSASS memory. It says access was granted, not what was done with it.", "synonyms": ["opened handle", "process access", "opened process"] }
+  ]
+}

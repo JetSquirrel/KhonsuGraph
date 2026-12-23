@@ -143,9 +143,11 @@ for earlier database compatibility checks.
 - Cypher `sum()`, list functions (`size`, `head`, `range`, indexing, slices)
   and list comprehensions work since 0.21–0.22; `shortestPath`, temporal types
   and `toString`-style conversions by 0.24. Dates and times come back as ISO
-  8601 strings. Path variables outside `shortestPath`, `UNION` and
-  `toLower`/`toUpper` still fail, and SQL still refuses `WHERE true`. So an
-  unpicked page filter is `true` in Cypher, and in SQL
+  8601 strings. `labels(n)`, `reduce` and string concatenation with `+` work
+  by 0.41, and `trim` by 0.54; `keys()`, `properties()`,
+  `toLower`/`toUpper`, `UNION` and path variables outside `shortestPath`
+  still fail, and SQL still refuses `WHERE true`. So an unpicked page filter
+  is `true` in Cypher, and in SQL
   `("col" IS NULL OR "col" IS NOT NULL)` on the column a pick compares:
   true for every row either way, as DuckLocal's `TRUE`.
 - HawDB's `LOAD CSV` stays off, so a query or a page cannot read files
