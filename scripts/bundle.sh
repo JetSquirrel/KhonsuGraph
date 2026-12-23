@@ -2,14 +2,13 @@
 # Build KhonsuGraph.app, unsigned, for trying a build locally on a Mac.
 # scripts/package-macos.sh makes the signed, notarized dmg that ships.
 #
-# The bundle holds the app, which is the `khonsu` command too, and the
-# built-in plugins in Contents/Resources: it finds built-in plugins next to its
-# own executable, also when run through the `khonsu` link.
+# The bundle holds the window, the `khonsu` command beside it, and the built-in plugins in
+# Contents/Resources, where both find them. Needs nsh (https://nsh.dev/docs/installation).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-cargo build --release --locked -p khonsugraph -p khonsu-plugin-csv
+cargo build --release --locked -p khonsu-cli -p khonsu-plugin-csv
 
 APP="target/release/KhonsuGraph.app"
 scripts/assemble-app.sh target/release "$APP"

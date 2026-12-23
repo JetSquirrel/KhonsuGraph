@@ -1,0 +1,989 @@
+{
+  "format": "khonsu-report",
+  "version": 1,
+  "result_id": "result:e5dd98d2eeb5e6ce6b85afa6e4dda9fe",
+  "created_at": 1797962373,
+  "created_by": "khonsu CLI 0.4.0",
+  "template": {
+    "format": "khonsu-template",
+    "version": 1,
+    "id": "blast-radius",
+    "revision": "1",
+    "name": "Blast radius of a service",
+    "question": "If this service fails, which services depend on it, what runs it, and which alerts fired on it?",
+    "claim": "What the graph records as depending on the service, directly or through other services. It is a dependency in the data, not a measurement of impact: a caller with a fallback still appears, and a dependency nobody recorded does not.",
+    "requires": {
+      "node_labels": [
+        "Service"
+      ],
+      "relationship_types": [
+        "DEPENDS_ON"
+      ]
+    },
+    "parameters": [
+      {
+        "name": "service",
+        "kind": "node",
+        "description": "The service that fails: its khonsu_id."
+      },
+      {
+        "name": "hops",
+        "kind": "integer",
+        "description": "How many DEPENDS_ON steps to follow back.",
+        "default": 4
+      }
+    ],
+    "steps": [
+      {
+        "id": "dependents",
+        "title": "Services that depend on it, directly or through others",
+        "verdict": "depends_on_it",
+        "assumptions": [
+          "Every DEPENDS_ON relationship is a hard dependency: the data does not say which callers degrade and which fail."
+        ],
+        "kind": "walk",
+        "from": [
+          "$service"
+        ],
+        "direction": "in",
+        "types": [
+          "DEPENDS_ON"
+        ],
+        "max_hops": "$hops",
+        "max_nodes": 500,
+        "max_edges": 2000,
+        "labels": [
+          "Service"
+        ]
+      },
+      {
+        "id": "runs_on",
+        "title": "What runs the service",
+        "verdict": "runs_it",
+        "kind": "query",
+        "cypher": "MATCH (h)-[r:RUNS]->(s {khonsu_id: $service}) RETURN h AS host, r AS runs ORDER BY h.khonsu_id",
+        "max_rows": 200,
+        "resource_column": "host"
+      },
+      {
+        "id": "alerts",
+        "title": "Alerts that fired on the service or on what runs it",
+        "verdict": "fired_nearby",
+        "kind": "query",
+        "cypher": "MATCH (a:Alert)-[f:FIRED_ON]->(t) WHERE t.khonsu_id = $service OR (t)-[:RUNS]->({khonsu_id: $service}) RETURN a AS alert, f AS fired_on, t.khonsu_id AS target ORDER BY a.khonsu_id",
+        "max_rows": 200,
+        "resource_column": "alert"
+      }
+    ]
+  },
+  "run": {
+    "template": {
+      "id": "blast-radius",
+      "revision": "1",
+      "name": "Blast radius of a service",
+      "question": "If this service fails, which services depend on it, what runs it, and which alerts fired on it?",
+      "claim": "What the graph records as depending on the service, directly or through other services. It is a dependency in the data, not a measurement of impact: a caller with a fallback still appears, and a dependency nobody recorded does not.",
+      "digest": "68e4bad24b83219ba056cb68dbdc6ed49e9b703b38f4e404a759865dd2d7953e",
+      "requires": {
+        "node_labels": [
+          "Service"
+        ],
+        "relationship_types": [
+          "DEPENDS_ON"
+        ]
+      },
+      "plugins": [],
+      "parameters": [
+        {
+          "name": "service",
+          "kind": "node",
+          "description": "The service that fails: its khonsu_id."
+        },
+        {
+          "name": "hops",
+          "kind": "integer",
+          "description": "How many DEPENDS_ON steps to follow back.",
+          "default": 4
+        }
+      ],
+      "steps": [
+        "dependents",
+        "runs_on",
+        "alerts"
+      ]
+    },
+    "graph": "/private/tmp/claude-501/s/076259837980/scratchpad/infra-demo",
+    "fingerprint": {
+      "nodes": 12,
+      "relationships": 14,
+      "hash": "7a786ddeb3a8813d",
+      "sources": [
+        "infra"
+      ]
+    },
+    "sources": {
+      "infra": {
+        "status": "known",
+        "value": {
+          "run_id": "infra#1",
+          "status": "complete"
+        }
+      }
+    },
+    "parameters": {
+      "service": "infra/svc-db",
+      "hops": 4
+    },
+    "complete": true,
+    "gaps": [],
+    "failed": [],
+    "cancelled": false,
+    "steps": [
+      {
+        "id": "dependents",
+        "kind": "walk",
+        "title": "Services that depend on it, directly or through others",
+        "status": "ok",
+        "caps": {
+          "max_hops": 4,
+          "max_nodes": 500,
+          "max_edges": 2000
+        },
+        "limits": [],
+        "findings": 2,
+        "started_at": 1797962373,
+        "elapsed_ms": 0
+      },
+      {
+        "id": "runs_on",
+        "kind": "query",
+        "title": "What runs the service",
+        "status": "ok",
+        "caps": {
+          "max_rows": 200
+        },
+        "limits": [],
+        "findings": 2,
+        "started_at": 1797962373,
+        "elapsed_ms": 0
+      },
+      {
+        "id": "alerts",
+        "kind": "query",
+        "title": "Alerts that fired on the service or on what runs it",
+        "status": "ok",
+        "caps": {
+          "max_rows": 200
+        },
+        "limits": [],
+        "findings": 1,
+        "started_at": 1797962373,
+        "elapsed_ms": 0
+      }
+    ],
+    "summary": {
+      "alerts": 1,
+      "dependents": 2,
+      "runs_on": 2
+    },
+    "max_findings": 200,
+    "truncated": 0,
+    "findings": [
+      {
+        "finding_id": "finding:008a674b1f42dbd1",
+        "step": "dependents",
+        "rule_id": "blast-radius.dependents",
+        "verdict": {
+          "status": "known",
+          "value": "depends_on_it"
+        },
+        "class": "derived",
+        "resource": {
+          "status": "known",
+          "value": "node:infra/svc-api"
+        },
+        "resource_name": {
+          "status": "known",
+          "value": "payments-api"
+        },
+        "summary": "postgres <-[DEPENDS_ON]- payments-api",
+        "path": {
+          "evidence_id": "path:af3c5e3dd422c1e8",
+          "derivation": "fewest hops in a bounded walk",
+          "confidence": {
+            "status": "unknown"
+          },
+          "claim": "These records connect in the data. This is not proof that anything can reach anything.",
+          "hops": [
+            "postgres <-[DEPENDS_ON]- payments-api"
+          ],
+          "supporting": [
+            "node:infra/svc-db",
+            "rel:infra/l9",
+            "node:infra/svc-api"
+          ],
+          "refs": [
+            {
+              "edge": "rel:infra/l9",
+              "along": false
+            }
+          ]
+        },
+        "assumptions": [
+          "Every DEPENDS_ON relationship is a hard dependency: the data does not say which callers degrade and which fail."
+        ],
+        "evidence_ids": [
+          "node:infra/svc-db",
+          "rel:infra/l9",
+          "node:infra/svc-api"
+        ]
+      },
+      {
+        "finding_id": "finding:d5d2c110aaa171e6",
+        "step": "dependents",
+        "rule_id": "blast-radius.dependents",
+        "verdict": {
+          "status": "known",
+          "value": "depends_on_it"
+        },
+        "class": "derived",
+        "resource": {
+          "status": "known",
+          "value": "node:infra/svc-web"
+        },
+        "resource_name": {
+          "status": "known",
+          "value": "storefront"
+        },
+        "summary": "postgres <-[DEPENDS_ON]- payments-api; payments-api <-[DEPENDS_ON]- storefront",
+        "path": {
+          "evidence_id": "path:7e734b83797f9476",
+          "derivation": "fewest hops in a bounded walk",
+          "confidence": {
+            "status": "unknown"
+          },
+          "claim": "These records connect in the data. This is not proof that anything can reach anything.",
+          "hops": [
+            "postgres <-[DEPENDS_ON]- payments-api",
+            "payments-api <-[DEPENDS_ON]- storefront"
+          ],
+          "supporting": [
+            "node:infra/svc-db",
+            "rel:infra/l9",
+            "node:infra/svc-api",
+            "rel:infra/l8",
+            "node:infra/svc-web"
+          ],
+          "refs": [
+            {
+              "edge": "rel:infra/l9",
+              "along": false
+            },
+            {
+              "edge": "rel:infra/l8",
+              "along": false
+            }
+          ]
+        },
+        "assumptions": [
+          "Every DEPENDS_ON relationship is a hard dependency: the data does not say which callers degrade and which fail."
+        ],
+        "evidence_ids": [
+          "node:infra/svc-db",
+          "rel:infra/l9",
+          "node:infra/svc-api",
+          "rel:infra/l8",
+          "node:infra/svc-web"
+        ]
+      },
+      {
+        "finding_id": "finding:0cd07f27631e8c75",
+        "step": "runs_on",
+        "rule_id": "blast-radius.runs_on",
+        "verdict": {
+          "status": "known",
+          "value": "runs_it"
+        },
+        "class": "observation",
+        "resource": {
+          "status": "known",
+          "value": "node:infra/db-1"
+        },
+        "resource_name": {
+          "status": "known",
+          "value": "db-primary"
+        },
+        "summary": "host: node:infra/db-1, runs: rel:infra/l6",
+        "values": {
+          "host": "node:infra/db-1",
+          "runs": "rel:infra/l6"
+        },
+        "evidence_ids": [
+          "node:infra/db-1",
+          "rel:infra/l6"
+        ]
+      },
+      {
+        "finding_id": "finding:6abde400c662b234",
+        "step": "runs_on",
+        "rule_id": "blast-radius.runs_on",
+        "verdict": {
+          "status": "known",
+          "value": "runs_it"
+        },
+        "class": "observation",
+        "resource": {
+          "status": "known",
+          "value": "node:infra/db-2"
+        },
+        "resource_name": {
+          "status": "known",
+          "value": "db-replica"
+        },
+        "summary": "host: node:infra/db-2, runs: rel:infra/l7",
+        "values": {
+          "host": "node:infra/db-2",
+          "runs": "rel:infra/l7"
+        },
+        "evidence_ids": [
+          "node:infra/db-2",
+          "rel:infra/l7"
+        ]
+      },
+      {
+        "finding_id": "finding:296c7a4eabf586fb",
+        "step": "alerts",
+        "rule_id": "blast-radius.alerts",
+        "verdict": {
+          "status": "known",
+          "value": "fired_nearby"
+        },
+        "class": "observation",
+        "resource": {
+          "status": "known",
+          "value": "node:infra/alert-17"
+        },
+        "resource_name": {
+          "status": "known",
+          "value": "disk 91% on db-primary"
+        },
+        "summary": "alert: node:infra/alert-17, fired_on: rel:infra/l13, target: infra/db-1",
+        "values": {
+          "alert": "node:infra/alert-17",
+          "fired_on": "rel:infra/l13",
+          "target": "infra/db-1"
+        },
+        "evidence_ids": [
+          "node:infra/alert-17",
+          "rel:infra/l13"
+        ]
+      }
+    ],
+    "evidence": [
+      {
+        "evidence_id": "node:infra/alert-17",
+        "stable": true,
+        "kind": "node",
+        "internal_id": 10,
+        "types": [
+          "Alert"
+        ],
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "env": "prod",
+          "id": "alert-17",
+          "name": "disk 91% on db-primary",
+          "owner": "data"
+        }
+      },
+      {
+        "evidence_id": "node:infra/db-1",
+        "stable": true,
+        "kind": "node",
+        "internal_id": 4,
+        "types": [
+          "Host"
+        ],
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "cpu": 16,
+          "env": "prod",
+          "id": "db-1",
+          "name": "db-primary",
+          "owner": "data"
+        }
+      },
+      {
+        "evidence_id": "node:infra/db-2",
+        "stable": true,
+        "kind": "node",
+        "internal_id": 5,
+        "types": [
+          "Host"
+        ],
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "cpu": 16,
+          "env": "prod",
+          "id": "db-2",
+          "name": "db-replica",
+          "owner": "data"
+        }
+      },
+      {
+        "evidence_id": "node:infra/svc-api",
+        "stable": true,
+        "kind": "node",
+        "internal_id": 7,
+        "types": [
+          "Service"
+        ],
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "env": "prod",
+          "id": "svc-api",
+          "name": "payments-api",
+          "owner": "payments"
+        }
+      },
+      {
+        "evidence_id": "node:infra/svc-db",
+        "stable": true,
+        "kind": "node",
+        "internal_id": 8,
+        "types": [
+          "Service"
+        ],
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "env": "prod",
+          "id": "svc-db",
+          "name": "postgres",
+          "owner": "data"
+        }
+      },
+      {
+        "evidence_id": "node:infra/svc-web",
+        "stable": true,
+        "kind": "node",
+        "internal_id": 6,
+        "types": [
+          "Service"
+        ],
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "env": "prod",
+          "id": "svc-web",
+          "name": "storefront",
+          "owner": "web"
+        }
+      },
+      {
+        "evidence_id": "rel:infra/l13",
+        "stable": true,
+        "kind": "relationship",
+        "internal_id": 4,
+        "types": [
+          "FIRED_ON"
+        ],
+        "from": {
+          "status": "known",
+          "value": "node:infra/alert-17"
+        },
+        "to": {
+          "status": "known",
+          "value": "node:infra/db-1"
+        },
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "id": "l13"
+        }
+      },
+      {
+        "evidence_id": "rel:infra/l6",
+        "stable": true,
+        "kind": "relationship",
+        "internal_id": 10,
+        "types": [
+          "RUNS"
+        ],
+        "from": {
+          "status": "known",
+          "value": "node:infra/db-1"
+        },
+        "to": {
+          "status": "known",
+          "value": "node:infra/svc-db"
+        },
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "id": "l6",
+          "port": 5432
+        }
+      },
+      {
+        "evidence_id": "rel:infra/l7",
+        "stable": true,
+        "kind": "relationship",
+        "internal_id": 11,
+        "types": [
+          "RUNS"
+        ],
+        "from": {
+          "status": "known",
+          "value": "node:infra/db-2"
+        },
+        "to": {
+          "status": "known",
+          "value": "node:infra/svc-db"
+        },
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "id": "l7",
+          "port": 5432
+        }
+      },
+      {
+        "evidence_id": "rel:infra/l8",
+        "stable": true,
+        "kind": "relationship",
+        "internal_id": 12,
+        "types": [
+          "DEPENDS_ON"
+        ],
+        "from": {
+          "status": "known",
+          "value": "node:infra/svc-web"
+        },
+        "to": {
+          "status": "known",
+          "value": "node:infra/svc-api"
+        },
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "id": "l8",
+          "port": 9000
+        }
+      },
+      {
+        "evidence_id": "rel:infra/l9",
+        "stable": true,
+        "kind": "relationship",
+        "internal_id": 13,
+        "types": [
+          "DEPENDS_ON"
+        ],
+        "from": {
+          "status": "known",
+          "value": "node:infra/svc-api"
+        },
+        "to": {
+          "status": "known",
+          "value": "node:infra/svc-db"
+        },
+        "source": {
+          "status": "known",
+          "value": "infra"
+        },
+        "plugin": {
+          "status": "known",
+          "value": "csv@0.4.0"
+        },
+        "record_written_at": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_last_successful_sync": {
+          "status": "known",
+          "value": 1797962373
+        },
+        "source_coverage": {
+          "status": "known",
+          "value": {
+            "run_id": "infra#1",
+            "status": "complete"
+          }
+        },
+        "source_snapshot": {
+          "status": "known",
+          "value": "infra#1"
+        },
+        "assertion": "explicit",
+        "rule_id": {
+          "status": "unknown"
+        },
+        "confidence": {
+          "status": "unknown"
+        },
+        "evidence": {
+          "status": "unknown"
+        },
+        "properties": {
+          "id": "l9",
+          "port": 5432
+        }
+      }
+    ]
+  },
+  "digest": "38a7aafd57a47f7d9c06afea914a5d2a2a37f84c0a6e9170fd48b61f2476d66c"
+}

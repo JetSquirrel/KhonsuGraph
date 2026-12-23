@@ -1,0 +1,25 @@
+{
+  "format": "khonsu-page",
+  "version": 1,
+  "title": "People",
+  "about": [
+    "The page the window's tests open (`Page.test.tsx`), over the graph `test.sh` makes:",
+    "three people, two companies, WORKS_AT and KNOWS."
+  ],
+  "queries": {
+    "people": { "cypher": "MATCH (p:Person) RETURN count(p) AS people" },
+    "companies": { "cypher": "MATCH (c:Company) RETURN c.name AS company, c.founded AS founded ORDER BY company" },
+    "staff": { "cypher": ["MATCH (p:Person)-[:WORKS_AT]->(c:Company)", "WHERE $company", "RETURN p.name AS name, p.city AS city", "ORDER BY name"] },
+    "network": { "cypher": "MATCH (a:Person)-[k:KNOWS]->(b:Person) RETURN a, k, b" }
+  },
+  "filters": { "company": { "on": "companies", "column": "company", "match": "c.name" } },
+  "root": { "type": "column", "children": [
+    { "id": "intro", "type": "text", "title": "People", "text": "Pick a company to see who works there." },
+    { "type": "row", "children": [
+      { "type": "card", "query": "people", "title": "People", "tone": "accent", "size": { "weight": 3 } },
+      { "type": "table", "query": "companies", "title": "Companies", "size": { "weight": 4 } },
+      { "type": "table", "query": "staff", "title": "Staff", "size": { "weight": 5 } }
+    ] },
+    { "type": "graph", "query": "network", "title": "Who knows whom", "caption": "name" }
+  ] }
+}

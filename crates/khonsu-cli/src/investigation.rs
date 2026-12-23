@@ -21,7 +21,7 @@ enum DirectionArg {
 
 #[derive(Subcommand)]
 pub enum InvestigationCommand {
-    /// Save a walk, a path, a query and a dashboard to a file of its own. The graph is not changed.
+    /// Save a walk, a path, a query and a page to a file of its own. The graph is not changed.
     Save(Box<SaveArgs>),
     /// Run a saved walk again, and say what differs from when it was saved.
     Reopen(ReopenArgs),
@@ -63,9 +63,9 @@ pub struct SaveArgs {
     /// A SQL query to keep with it. Saved as typed, so leave out anything secret.
     #[arg(long)]
     sql: Option<String>,
-    /// A .dash dashboard to keep with it.
+    /// A .page page to keep with it.
     #[arg(long)]
-    dashboard: Option<PathBuf>,
+    page: Option<PathBuf>,
     /// Replace the file if it exists.
     #[arg(long)]
     force: bool,
@@ -129,7 +129,7 @@ fn save(args: SaveArgs) -> Result<Value, CliError> {
         walk,
         target,
         path_refs,
-        dashboard: args.dashboard.as_deref().map(normalize_path),
+        page: args.page.as_deref().map(normalize_path),
     };
     let saved = graph.capture_investigation(&path, capture, &settings::load_sources(), &AtomicBool::new(false))?;
     saved.save(&args.file, args.force)?;
@@ -184,7 +184,7 @@ fn reopen(args: ReopenArgs) -> Result<Value, CliError> {
         "path": result.path,
         "path_same": result.path_same,
         "query": saved.query,
-        "dashboard": saved.dashboard,
+        "page": saved.page,
     }))
 }
 

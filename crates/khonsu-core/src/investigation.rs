@@ -98,7 +98,7 @@ pub struct Investigation {
     #[serde(default)]
     pub path: Option<SavedPath>,
     #[serde(default)]
-    pub dashboard: Option<PathBuf>,
+    pub page: Option<PathBuf>,
 }
 
 /// Why a file could not be used. `kind` is `not_found`, `invalid`, `too_new`,
@@ -191,7 +191,7 @@ pub struct Capture {
     /// An exact path to keep, such as a finding's. It gives its own target, and
     /// its own walk when `walk` is empty.
     pub path_refs: Vec<HopRef>,
-    pub dashboard: Option<PathBuf>,
+    pub page: Option<PathBuf>,
 }
 
 /// Whether the graph still holds what it did at saving.
@@ -342,7 +342,7 @@ impl Graph {
             query: capture.query,
             walk,
             path,
-            dashboard: capture.dashboard,
+            page: capture.page,
         })
     }
 
@@ -624,7 +624,7 @@ mod tests {
             query: None,
             walk: None,
             path: None,
-            dashboard: None,
+            page: None,
         }
     }
 

@@ -382,7 +382,7 @@ impl CypherReader for WindowReader {
             line: None,
             column: None,
         };
-        let answer = crate::dash::query_via_window(Path::new(&self.0), Language::Cypher, text, usize::MAX)
+        let answer = crate::page::query_via_window(Path::new(&self.0), Language::Cypher, text, usize::MAX)
             .ok_or_else(|| failed("the window stopped answering".into()))?
             .map_err(|e| QueryError {
                 kind: e.kind,

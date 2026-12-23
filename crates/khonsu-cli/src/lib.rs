@@ -10,7 +10,7 @@
 
 mod analyze;
 mod approval;
-mod dash;
+mod page;
 mod evidence;
 mod explore;
 mod investigation;
@@ -21,7 +21,7 @@ mod report;
 mod snapshot;
 mod template;
 
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use khonsu_core::plugin::{self, SyncEvent};
 use khonsu_core::protocol::{FieldKind, SyncMode};
 use khonsu_core::settings::{self, Source};
@@ -97,17 +97,17 @@ enum Command {
         #[command(flatten)]
         db: DbArg,
     },
-    /// Show a graph, a .dash file or a query in the window, or read what it shows (--state).
-    Open(dash::OpenArgs),
+    /// Show a graph, a .page file or a query in the window, or read what it shows (--state).
+    Open(page::OpenArgs),
     /// A graph itself: create and rebuild it, explain a query, walk, analyze and snapshot it, and what its labels mean.
     Graph {
         #[command(subcommand)]
         command: GraphCommand,
     },
-    /// .dash dashboards: check them, review their threads, and say where you are editing.
-    Dash {
+    /// Pages (.page): JSON that lays out blocks over a graph and a report. Start, check and review them.
+    Page {
         #[command(subcommand)]
-        command: DashCommand,
+        command: PageCommand,
     },
     /// Data-source plugins, and the marketplaces they come from.
     Plugin {
@@ -168,13 +168,15 @@ enum GraphCommand {
 }
 
 #[derive(Subcommand)]
-enum DashCommand {
-    /// Validate a .dash dashboard and run every query read-only.
-    Check(dash::CheckArgs),
-    /// Review threads on a .dash dashboard's plots: list, reply, resolve.
-    Comments(dash::CommentsArgs),
-    /// Tell the running window where you are about to edit a dashboard.
-    Presence(dash::PresenceArgs),
+enum PageCommand {
+    /// Write a first page for an investigation report, to work on from.
+    New(page::NewArgs),
+    /// Validate a page and run every query read-only.
+    Check(page::CheckArgs),
+    /// Review threads on a page's blocks: list, reply, resolve.
+    Comments(page::CommentsArgs),
+    /// Tell the running window where you are about to edit a page.
+    Presence(page::PresenceArgs),
 }
 
 #[derive(Subcommand)]
@@ -469,10 +471,10 @@ fn execute(command: Command) -> Result<Value, CliError> {
             };
             let mode = if write { AccessMode::ReadWrite } else { AccessMode::ReadOnly };
             // Only a statement that writes goes in the log of writes by hand.
-            let logged = write && khonsu_dash::model::writing_keyword(language, &text).is_some();
+            let logged = write && khonsu_page::model::writing_keyword(language, &text).is_some();
             let log = |via: &str| {
                 if logged {
-                    let entry = khonsu_core::audit::Write::new(&path, language, &text, &params, khonsu_dash::presence::detected_agent(), via);
+                    let entry = khonsu_core::audit::Write::new(&path, language, &text, &params, khonsu_page::presence::detected_agent(), via);
                     if let Err(e) = khonsu_core::audit::record(&entry) {
                         // The write happened; say the log missed it, on stderr
                         // so stdout stays the one result.
@@ -485,7 +487,7 @@ fn execute(command: Command) -> Result<Value, CliError> {
                 // The window holds the graph: HawDB leases it to one process,
                 // so the query, a write included, goes through the window.
                 Err(OpenError::Locked(owner)) => {
-                    let answer = dash::write_via_window(&path, language, &text, max_rows, write, params.clone())
+                    let answer = page::write_via_window(&path, language, &text, max_rows, write, params.clone())
                         .unwrap_or_else(|| Err(OpenError::Locked(owner).into()));
                     if answer.is_ok() {
                         log("window");
@@ -510,18 +512,19 @@ fn execute(command: Command) -> Result<Value, CliError> {
             let mut graph = match Graph::open(&path, AccessMode::ReadOnly, PROGRAM) {
                 Ok(graph) => graph,
                 Err(OpenError::Locked(owner)) => {
-                    return dash::schema_via_window(&path).unwrap_or_else(|| Err(OpenError::Locked(owner).into()));
+                    return page::schema_via_window(&path).unwrap_or_else(|| Err(OpenError::Locked(owner).into()));
                 }
                 Err(e) => return Err(e.into()),
             };
             Ok(serde_json::to_value(graph.schema()?).expect("schema serializes"))
         }
-        Command::Open(args) => dash::open(args),
+        Command::Open(args) => page::open(args),
         Command::Graph { command } => run_graph(command),
-        Command::Dash { command } => match command {
-            DashCommand::Check(args) => dash::check(args),
-            DashCommand::Comments(args) => dash::comments(args),
-            DashCommand::Presence(args) => dash::presence(args),
+        Command::Page { command } => match command {
+            PageCommand::New(args) => page::new(args),
+            PageCommand::Check(args) => page::check(args),
+            PageCommand::Comments(args) => page::comments(args),
+            PageCommand::Presence(args) => page::presence(args),
         },
         Command::Plugin { command } => run_plugin(command),
         Command::Source { command } => run_source(command),
@@ -541,7 +544,7 @@ fn run_graph(command: GraphCommand) -> Result<Value, CliError> {
             let mut graph = match Graph::open(&path, AccessMode::ReadOnly, PROGRAM) {
                 Ok(graph) => graph,
                 Err(OpenError::Locked(owner)) => {
-                    return dash::explain_via_window(&path, language, &text).unwrap_or_else(|| Err(OpenError::Locked(owner).into()));
+                    return page::explain_via_window(&path, language, &text).unwrap_or_else(|| Err(OpenError::Locked(owner).into()));
                 }
                 Err(e) => return Err(e.into()),
             };
@@ -710,7 +713,7 @@ fn run_plugin(command: PluginCommand) -> Result<Value, CliError> {
                 Ok(graph) => graph,
                 // The window holds the graph: it syncs, and reruns what it shows.
                 Err(OpenError::Locked(owner)) => {
-                    return dash::sync_via_window(&source, incremental, append, quiet).unwrap_or_else(|| Err(OpenError::Locked(owner).into()));
+                    return page::sync_via_window(&source, incremental, append, quiet).unwrap_or_else(|| Err(OpenError::Locked(owner).into()));
                 }
                 Err(e) => return Err(e.into()),
             };
@@ -823,12 +826,6 @@ fn print(value: &Value, pretty: bool) {
         serde_json::to_string(value)
     };
     println!("{}", text.expect("JSON serializes"));
-}
-
-/// Whether `first`, the first argument, names a subcommand: the app runs the
-/// CLI for it instead of opening a window.
-pub fn is_command(first: &str) -> bool {
-    first == "help" || Cli::command().get_subcommands().any(|command| command.get_name() == first)
 }
 
 /// Run one command line, `args` without the program name, and return the

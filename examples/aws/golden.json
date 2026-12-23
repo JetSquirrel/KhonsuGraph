@@ -863,7 +863,7 @@
       }
     }
   },
-  "dashboard": {
+  "page": {
     "ok": true,
     "warnings": [],
     "queries": [
@@ -978,7 +978,7 @@
     "filters": [
       {
         "name": "group",
-        "plot": "open_groups",
+        "block": "open_groups",
         "column": "group",
         "match": "g.name",
         "queries": [
@@ -986,108 +986,65 @@
         ]
       }
     ],
-    "plots": [
+    "report": null,
+    "blocks": [
       {
-        "name": "intro",
+        "id": "intro",
         "type": "text",
-        "query": "",
-        "x": null,
-        "y": null,
-        "series": null,
-        "value": null,
-        "caption": null,
-        "group": null,
-        "labels": null,
-        "highlight": null,
-        "note": null,
-        "tone": null,
-        "title": "Internet exposure",
-        "width": 9
+        "lines": [
+          27,
+          33
+        ],
+        "title": "Internet exposure"
       },
       {
-        "name": "internet_rules",
+        "id": "internet_rules",
         "type": "card",
-        "query": "internet_rules",
-        "x": null,
-        "y": null,
-        "series": null,
-        "value": null,
-        "caption": null,
-        "group": null,
-        "labels": null,
-        "highlight": null,
-        "note": null,
-        "tone": "warning",
+        "lines": [
+          34,
+          34
+        ],
         "title": "Rules open to 0.0.0.0/0",
-        "width": 3
+        "tone": "warning",
+        "query": "internet_rules"
       },
       {
-        "name": "open_groups",
+        "id": "open_groups",
         "type": "table",
-        "query": "open_groups",
-        "x": null,
-        "y": null,
-        "series": null,
-        "value": null,
-        "caption": null,
-        "group": null,
-        "labels": null,
-        "highlight": null,
-        "note": null,
-        "tone": null,
-        "title": null,
-        "width": 5
+        "lines": [
+          37,
+          37
+        ],
+        "query": "open_groups"
       },
       {
-        "name": "exposure",
+        "id": "exposure",
         "type": "graph",
-        "query": "exposure",
-        "x": null,
-        "y": null,
-        "series": null,
-        "value": null,
+        "lines": [
+          38,
+          38
+        ],
         "caption": "name",
-        "group": null,
-        "labels": null,
-        "highlight": null,
-        "note": null,
-        "tone": null,
-        "title": null,
-        "width": 7
+        "query": "exposure"
       },
       {
-        "name": "roles",
+        "id": "roles",
         "type": "table",
-        "query": "roles",
-        "x": null,
-        "y": null,
-        "series": null,
-        "value": null,
-        "caption": null,
-        "group": null,
-        "labels": null,
-        "highlight": null,
-        "note": null,
-        "tone": null,
-        "title": null,
-        "width": 6
+        "lines": [
+          41,
+          41
+        ],
+        "query": "roles"
       },
       {
-        "name": "lateral",
+        "id": "lateral",
         "type": "graph",
-        "query": "lateral",
-        "x": null,
-        "y": null,
-        "series": null,
-        "value": null,
+        "lines": [
+          42,
+          42
+        ],
         "caption": "name",
-        "group": null,
-        "labels": null,
-        "highlight": null,
-        "note": null,
-        "tone": null,
-        "title": null,
-        "width": 6
+        "query": "lateral"
       }
     ]
   },

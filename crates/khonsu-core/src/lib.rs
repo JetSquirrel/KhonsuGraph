@@ -4,6 +4,7 @@
 
 pub mod analysis;
 pub mod audit;
+mod compression;
 mod cypher_columns;
 pub mod engine;
 pub mod evidence;

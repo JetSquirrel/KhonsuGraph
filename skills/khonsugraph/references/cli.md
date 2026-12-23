@@ -110,7 +110,7 @@ khonsu investigate save finding.investigation --db graphs/aws --path-refs "$PATH
 khonsu investigate reopen web.investigation
 ```
 
-`save` takes `explore`'s filters, plus `--name`, `--cypher` or `--sql` (saved as typed), `--dashboard` and `--force`. It writes nothing to the graph, and an existing file exits 1 with kind `exists` without `--force`. `reopen` takes `-d` to use another graph.
+`save` takes `explore`'s filters, plus `--name`, `--cypher` or `--sql` (saved as typed), `--page` and `--force`. It writes nothing to the graph, and an existing file exits 1 with kind `exists` without `--force`. `reopen` takes `-d` to use another graph.
 
 | Reopen field | Meaning |
 |---|---|
@@ -121,7 +121,7 @@ khonsu investigate reopen web.investigation
 | `incomplete_sources` | Sources whose last sync wasn't complete, in words |
 | `walk`, `path` | The walk run again now, and the path to the saved node |
 | `path_same` | Whether the path rests on the saved records; null when none was saved |
-| `saved_walk`, `query`, `dashboard` | The saved filters, query and dashboard. A saved query is returned, not run |
+| `saved_walk`, `query`, `page` | The saved filters, query and page. A saved query is returned, not run |
 
 Errors have kind `graph_missing`, `not_found`, `invalid` or `too_new`. See `docs/investigations.md`.
 
@@ -235,7 +235,7 @@ khonsu plugin sync --source lab --dry-run         # counts and samples, writes n
 khonsu plugin sync --source lab                   # full sync; --incremental when the plugin supports it
 khonsu plugin sync --source lab --append          # add and update only; nothing the files no longer have is removed
 khonsu plugin sync --source lab --db DIR --quiet  # --db must be the source's graph; no progress lines on stderr
-                                                  # with the graph open in the window, the window syncs ("via_window": true) and reruns its dashboards
+                                                  # with the graph open in the window, the window syncs ("via_window": true) and reruns its pages
 khonsu source remove lab
 ```
 
@@ -245,19 +245,20 @@ The AWS plugin reads an account through the `aws` CLI with read-only calls: `-c 
 
 The Neo4j plugin copies a database over its HTTP API, including one Cartography fills: `-c url=http://127.0.0.1:7474 -c database=neo4j -c username=neo4j -c password=...` (the password is stored as a secret), with `-c id_property=id`, `-c exclude_properties=lastupdated,_module_version` and `-c label_priority=AWSPrincipal,...` as its defaults or options. It keeps Neo4j's labels and relationship types, but each node has one label here, usually its rarest, and all of them are in `neo4j_labels`. **A label query can come back empty rather than fail:** when `MATCH (p:AWSPrincipal)` finds nothing, try `MATCH (p) WHERE 'AWSPrincipal' IN p.neo4j_labels`. Queries written for Neo4j may need changes; see the Neo4j plugin's README (https://github.com/JetSquirrel/khonsugraph-marketplace/tree/main/plugins/neo4j/README.md). Install it with `khonsu plugin install neo4j` (and ask the person to approve it).
 
-## Dashboards and the window
+## Pages and the window
 
 ```bash
-khonsu dash check dash.dash --db DIR [--summary]
-khonsu dash comments dash.dash [--all]
-khonsu dash comments dash.dash --reply c1 --text "Sorted by count" [--resolve]
-khonsu dash comments dash.dash --add callers --text "Is this the whole chain?"
-khonsu dash comments dash.dash --resolve c1 | --reopen c1
-khonsu open dash.dash | DIR [--no-launch]
+khonsu page new db.report.json [--output FILE.page]   # a first page for a report, beside it
+khonsu page check case.page --db DIR [--summary]
+khonsu page comments case.page [--all]
+khonsu page comments case.page --reply c1 --text "Sorted by count" [--resolve]
+khonsu page comments case.page --add callers --text "Is this the whole chain?"
+khonsu page comments case.page --resolve c1 | --reopen c1
+khonsu open case.page | DIR [--no-launch]
 khonsu open --cypher "MATCH (n) RETURN n LIMIT 50" --run
-khonsu open --state [dash.dash] [--active]
+khonsu open --state [case.page] [--active]
 ```
 
-`dash check` success: `{file, ok, warnings: [...], queries: [{name, language, line, rows, columns: [{name, type}], graph?: {nodes, relationships, sampled_rows?}}], filters: [{name, plot, column, match, queries}], plots: [...]}`. Comments live in `FILE.comments.json` beside the spec. `open --state` reports the window's graph and its tabs, including each query tab's text and result summary (columns, counts, first 20 rows, or the error), and each dashboard's plots, failures and picks.
+`page new` prints `{file, report, findings}` and never writes over a file. `page check` success: `{file, ok, report, warnings: [...], queries: [{name, language, line, rows, columns: [{name, type}], graph?: {nodes, relationships, sampled_rows?}}], filters: [{name, block, column, match, queries}], blocks: [{id, type, lines, query?, ...}]}`. Comments live in `FILE.comments.json` beside the page. `open --state` reports the window's graph and its tabs, including each query tab's text and result summary (columns, counts, first 20 rows, or the error), and each page's blocks, failures and picks.
 
-`dash presence` remains available for older clients. Its `delivered` field reports delivery of the message, and the current window no longer shows presence markers.
+`page presence` remains available for older clients. Its `delivered` field reports delivery of the message, and the current window no longer shows presence markers.

@@ -1,17 +1,17 @@
 # Examples: five user stories on public data
 
-Each folder holds a `.dash` dashboard for one user story in the PRD. The data
+Each folder holds a `.page` page for one user story in the PRD. The data
 comes from public datasets, downloaded and converted by `datasets/`:
 
-| Story | Dashboard | Data | Graph |
+| Story | Page | Data | Graph |
 | --- | --- | --- | --- |
-| Security engineer finds the attack chain in noisy logs | `security/attack_chain.dash` | MITRE ATT&CK; OTRF Security-Datasets Sysmon recordings (Empire Mimikatz, Covenant PS remoting) | 1,838 nodes, 20,591 relationships |
-| SRE finds a failing service's blast radius | `sre/blast_radius.dash` | Google Online Boutique manifests | 12 services, 16 call paths |
-| Investigator maps who stands behind a set of companies | `investigation/offshore_network.dash` | ICIJ Offshore Leaks (Panama Papers, Hong Kong, 2012–2015) | 5,577 nodes, 6,515 relationships |
-| Auditor looks for accounts others warn about | `audit/trust_network.dash` | SNAP Bitcoin OTC trust network | 5,881 accounts, 35,592 ratings |
-| A renter looks for a place near the MTR | `renting/near_mtr.dash` | OpenStreetMap MTR lines and stations; Inside Airbnb Hong Kong | 5,730 nodes, 17,119 relationships |
+| Security engineer finds the attack chain in noisy logs | `security/attack_chain.page` | MITRE ATT&CK; OTRF Security-Datasets Sysmon recordings (Empire Mimikatz, Covenant PS remoting) | 1,838 nodes, 20,591 relationships |
+| SRE finds a failing service's blast radius | `sre/blast_radius.page` | Google Online Boutique manifests | 12 services, 16 call paths |
+| Investigator maps who stands behind a set of companies | `investigation/offshore_network.page` | ICIJ Offshore Leaks (Panama Papers, Hong Kong, 2012–2015) | 5,577 nodes, 6,515 relationships |
+| Auditor looks for accounts others warn about | `audit/trust_network.page` | SNAP Bitcoin OTC trust network | 5,881 accounts, 35,592 ratings |
+| A renter looks for a place near the MTR | `renting/near_mtr.page` | OpenStreetMap MTR lines and stations; Inside Airbnb Hong Kong | 5,730 nodes, 17,119 relationships |
 
-`infra/blast_radius.dash` runs on the small CSV demo in `csv/` (12 nodes,
+`infra/blast_radius.page` runs on the small CSV demo in `csv/` (12 nodes,
 14 relationships), the quickest one to try:
 
 ```sh
@@ -20,10 +20,10 @@ khonsu source add --db graphs/infra --plugin csv --name infra \
   -c "nodes=[{\"path\":\"$PWD/examples/csv/assets.csv\",\"label_column\":\"kind\",\"id_column\":\"id\"}]" \
   -c "edges=[{\"path\":\"$PWD/examples/csv/links.csv\",\"type_column\":\"type\",\"source_column\":\"source\",\"target_column\":\"target\",\"id_column\":\"id\"}]"
 khonsu plugin sync --source infra
-khonsu dash check examples/infra/blast_radius.dash --db graphs/infra
+khonsu page check examples/infra/blast_radius.page --db graphs/infra
 ```
 
-`aws/exposure.dash` shows what an AWS account's configuration opens to the
+`aws/exposure.page` shows what an AWS account's configuration opens to the
 internet. The AWS plugin comes from the marketplace, and its saved responses are
 in the [khonsugraph-marketplace](https://github.com/JetSquirrel/khonsugraph-marketplace)
 repository; this assumes a checkout of it beside this one:
@@ -34,7 +34,7 @@ khonsu plugin approve aws            # run by a person after reviewing declared 
 khonsu graph init graphs/aws
 khonsu source add --db graphs/aws --plugin aws --name "shop account"   -c "fixture_dir=\"$PWD/../khonsugraph-marketplace/plugins/aws/tests/fixture\"" -c regions=us-east-1
 khonsu plugin sync --source shop-account
-khonsu dash check examples/aws/exposure.dash --db graphs/aws
+khonsu page check examples/aws/exposure.page --db graphs/aws
 ```
 
 For a real account, drop `fixture_dir` and set `profile` to a read-only
@@ -71,8 +71,8 @@ khonsu source add --db graphs/security --plugin csv --name "security data" \
   -c 'nodes=[{"path":"'"$PWD"'/scratch/datasets/security/nodes.csv","label_column":"label","id_column":"id"}]' \
   -c 'edges=[{"path":"'"$PWD"'/scratch/datasets/security/edges.csv","type_column":"type","source_column":"source","target_column":"target","id_column":"id"}]'
 khonsu plugin sync --source security-data
-khonsu dash check examples/security/attack_chain.dash --db graphs/security
-khonsu open graphs/security && khonsu open examples/security/attack_chain.dash
+khonsu page check examples/security/attack_chain.page --db graphs/security
+khonsu open graphs/security && khonsu open examples/security/attack_chain.page
 ```
 
 Swap `security` for `sre`, `investigation`, `audit` or `renting`. Paths inside
@@ -82,11 +82,11 @@ rows of its CSVs.
 
 ## Working with an agent
 
-The dashboards are written for the review loop the `khonsugraph` skill
-describes: an agent edits the spec and runs `khonsu dash check`, the person
-comments on a plot in the window, the agent reads `khonsu dash comments`, changes
-the spec and replies. While the window has the graph open, the agent's
-`query` and `dash check` run through the window.
+The pages are written for the review loop the `khonsugraph` skill
+describes: an agent edits the page and runs `khonsu page check`, the person
+comments on a block in the window, the agent reads `khonsu page comments`, changes
+it and replies. While the window has the graph open, the agent's
+`query` and `page check` run through the window.
 
 ## Licenses
 

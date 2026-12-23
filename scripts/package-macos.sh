@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 #
-# Package release binaries as KhonsuGraph.app inside a .dmg, signed with a
-# Developer ID and notarized by Apple. Adapted from DuckLocal's script.
+# Package KhonsuGraph.app inside a .dmg, signed with a Developer ID and
+# notarized by Apple. Adapted from DuckLocal's script.
 #
 # Signing and notarization are required, not optional: since macOS 15 an
 # unnotarized app cannot reasonably be opened, so this fails rather than
 # ship one by accident.
 #
-# Usage: scripts/package-macos.sh <dir with the release binaries> <output.dmg> <version>
-# Run from the repository root. Needs dmgbuild (pipx install dmgbuild).
+# Usage: scripts/package-macos.sh <dir with the release khonsu and plugins> <output.dmg> <version> [arch]
+# Run from the repository root. Needs nsh (which builds the window) and
+# dmgbuild (pipx install dmgbuild).
 #
 # Required environment:
 #   NOTARY_KEY        Path to the App Store Connect API key (.p8)
@@ -22,6 +23,7 @@ set -euo pipefail
 BIN="$1"
 DMG="$2"
 VERSION="$3"
+ARCH="${4:-arm64}"
 APP="KhonsuGraph.app"
 
 die() {
@@ -54,18 +56,26 @@ command -v dmgbuild >/dev/null || die "dmgbuild is not installed: pipx install d
 echo "package-macos: signing as $MACOS_SIGN_IDENTITY"
 
 rm -f "$DMG"
-scripts/assemble-app.sh "$BIN" "$APP" "$VERSION"
+scripts/assemble-app.sh "$BIN" "$APP" "$VERSION" "$ARCH"
 
 # Inside out, every executable on its own, no --deep. The hardened runtime
 # and a timestamp are preconditions for notarization. Nothing needs an
 # entitlement: HawDB is linked in, and plugins are separate signed programs.
+# Whatever nsh put in the bundle (frameworks, helpers) is code too: every
+# Mach-O file is signed before the bundle around it, the runner last.
 sign() {
   codesign --force --timestamp --options runtime --sign "$MACOS_SIGN_IDENTITY" "$1"
 }
-for plugin in "$APP"/Contents/Resources/plugins/*/khonsu-plugin-*; do
-  sign "$plugin"
+RUNNER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")
+while IFS= read -r file; do
+  if [ "$file" != "$APP/Contents/MacOS/$RUNNER" ] && file -b "$file" | grep -q 'Mach-O'; then
+    sign "$file"
+  fi
+done < <(find "$APP/Contents" -type f | awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-)
+for bundle in $(find "$APP/Contents" -depth -type d \( -name '*.framework' -o -name '*.app' -o -name '*.appex' -o -name '*.xpc' \)); do
+  sign "$bundle"
 done
-sign "$APP/Contents/MacOS/khonsugraph"
+sign "$APP/Contents/MacOS/$RUNNER"
 sign "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 

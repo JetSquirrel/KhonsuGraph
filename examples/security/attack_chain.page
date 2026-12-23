@@ -1,0 +1,69 @@
+{
+  "format": "khonsu-page",
+  "version": 1,
+  "title": "From host logs to an attack chain",
+  "about": [
+    "User story 1: a security engineer digs the attack chain out of noisy logs.",
+    "",
+    "Graph: MITRE ATT&CK (groups, software, techniques, tactics, mitigations)",
+    "plus two OTRF Sysmon recordings (Empire Mimikatz, Covenant PS remoting),",
+    "with process-create and lsass-access events linked to the techniques they",
+    "indicate. Build it with examples/datasets (story \"security\")."
+  ],
+  "queries": {
+    "processes": { "cypher": "MATCH (p:Process) RETURN count(p) AS processes" },
+    "indicated": { "cypher": "MATCH (p:Process)-[i:INDICATES]->(t:Technique) RETURN count(DISTINCT t) AS techniques" },
+    "lsass": { "cypher": "MATCH (a:Process)-[r:ACCESSED]->(b:Process) RETURN count(r) AS accesses" },
+    "hits": {
+      "cypher": [
+        "MATCH (p:Process)-[i:INDICATES]->(t:Technique)",
+        "RETURN t.external_id AS technique, t.name AS name, p.name AS process, count(i) AS events",
+        "ORDER BY technique, events DESC"
+      ]
+    },
+    "tree": { "cypher": ["MATCH (a:Process)-[r:SPAWNED]->(b:Process)", "RETURN a, r, b"] },
+    "credential_access": { "cypher": ["MATCH (a:Process)-[r:ACCESSED]->(b:Process)", "RETURN a, r, b"] },
+    "groups": { "cypher": ["MATCH (g:Group)-[r:USES]->(t:Technique)", "WHERE $technique", "RETURN g, r, t", "LIMIT 150"] },
+    "mitigations": {
+      "cypher": [
+        "MATCH (m:Mitigation)-[r:MITIGATES]->(t:Technique)",
+        "WHERE $technique",
+        "RETURN m.name AS mitigation, t.external_id AS technique",
+        "ORDER BY mitigation",
+        "LIMIT 40"
+      ]
+    },
+    "connections": { "cypher": ["MATCH (p:Process)-[r:CONNECTED_TO]->(ip:IP)", "WHERE $process", "RETURN p, r, ip"] },
+    "by_tactic": { "cypher": ["MATCH (t:Technique)-[r:IN_TACTIC]->(x:Tactic)", "RETURN x.name AS tactic, count(t) AS techniques", "ORDER BY techniques DESC"] }
+  },
+  "filters": { "technique": { "on": "hits", "column": "technique", "match": "t.external_id" }, "process": { "on": "tree", "column": "name", "match": "p.name" } },
+  "root": { "type": "column", "children": [
+    {
+      "id": "intro",
+      "type": "text",
+      "title": "From host logs to an attack chain",
+      "text": [
+        "Pick a technique the logs indicate to see which known groups use it and how to mitigate it.",
+        "Pick a process on the process tree to see what it spawned and connected to."
+      ]
+    },
+    { "type": "row", "children": [
+      { "type": "card", "query": "processes", "title": "Processes in the logs" },
+      { "type": "card", "query": "indicated", "title": "ATT&CK techniques indicated", "tone": "warning" },
+      { "type": "card", "query": "lsass", "title": "Handles opened on lsass.exe", "tone": "critical" }
+    ] },
+    { "type": "row", "children": [
+      { "type": "table", "query": "hits", "title": "What the logs indicate", "size": { "weight": 5 } },
+      { "type": "graph", "query": "tree", "title": "Process tree", "caption": "name", "size": { "weight": 7 } }
+    ] },
+    { "type": "row", "children": [
+      { "type": "graph", "query": "groups", "title": "Known groups using the technique", "caption": "name", "size": { "weight": 7 } },
+      { "type": "table", "query": "mitigations", "title": "Mitigations", "size": { "weight": 5 } }
+    ] },
+    { "type": "row", "children": [
+      { "type": "graph", "query": "credential_access", "title": "Who opened lsass.exe", "caption": "name" },
+      { "type": "graph", "query": "connections", "title": "Network connections of the picked process", "caption": "name" }
+    ] },
+    { "type": "table", "query": "by_tactic", "title": "ATT&CK techniques per tactic" }
+  ] }
+}

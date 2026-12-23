@@ -226,7 +226,7 @@ fn temporal_properties_read_back_as_iso_strings_after_reopen() {
     assert_eq!(result.graph.unwrap().nodes[0].properties["day"], json!("2026-10-30"));
 }
 
-/// Since 0.25 SQL numbers are exact decimals; a dashboard still needs numbers
+/// Since 0.25 SQL numbers are exact decimals; a page still needs numbers
 /// to chart them.
 #[test]
 fn sql_decimals_come_back_as_numbers() {
@@ -257,7 +257,7 @@ fn a_shortest_path_comes_back_as_graph_elements() {
     assert!(data.dangling_endpoints().is_empty());
 }
 
-/// A dashboard or a read-only query must not be able to read files off the
+/// A page or a read-only query must not be able to read files off the
 /// person's disk: `LOAD CSV` stays off, and data comes in through sources.
 #[test]
 fn load_csv_cannot_read_local_files() {
@@ -380,7 +380,7 @@ fn text_that_is_not_ascii_is_a_query_like_any_other() {
 
 #[test]
 fn hawdb_version_matches_locked_dependency() {
-    assert_eq!(khonsu_core::HAWDB_VERSION, "0.41.0");
+    assert_eq!(khonsu_core::HAWDB_VERSION, "0.54.0");
 }
 
 #[test]
@@ -444,25 +444,36 @@ fn schema_totals_stay_aligned_after_deleting_all_records() {
     assert_eq!((after.node_count, after.relationship_count), (0, 0), "{after:?}");
 }
 
+/// HawDB 0.46 changed the storage format and reads no graph from before it. Such a graph is named as old,
+/// for a rebuild to take, and not a byte of it changes: it is all there is until the rebuild is done.
 #[test]
-fn upgrade_fixtures_share_identical_fingerprint_and_schema() {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/tests/fixtures");
-    let old_zip = fixtures.join("graph-hawdb-0.34.0.zip");
-    let new_zip = fixtures.join(format!("graph-hawdb-{}.zip", khonsu_core::HAWDB_VERSION));
-    assert!(new_zip.is_file(), "missing HawDB {} fixture at {}", khonsu_core::HAWDB_VERSION, new_zip.display());
+fn graphs_from_before_the_current_format_are_refused_and_left_alone() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../khonsu-cli/tests/fixtures");
+    for version in ["0.34.0", "0.39.0", "0.41.0"] {
+        let zip_path = fixtures.join(format!("graph-hawdb-{version}.zip"));
+        let dir = TestDir::new();
+        let db = dir.0.path().join("old");
+        zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap().extract(&db).unwrap();
+        let before = files_in(&db);
+        for mode in [AccessMode::ReadOnly, AccessMode::ReadWrite] {
+            assert!(matches!(Graph::open(&db, mode, "test"), Err(OpenError::OldFormat(_))), "{version} {mode:?}");
+        }
+        // All that is added is empty lock files, the engine's and ours.
+        let mut after = files_in(&db);
+        after.retain(|name, bytes| before.contains_key(name) || !(bytes.is_empty() && name.extension().is_some_and(|ext| ext == "lock")));
+        assert!(after == before, "{version}: a file changed");
+    }
+}
 
-    let dir = TestDir::new();
-    let old_db = dir.0.path().join("old");
-    zip::ZipArchive::new(std::fs::File::open(&old_zip).unwrap()).unwrap().extract(&old_db).unwrap();
-    let mut old_graph = Graph::open(&old_db, AccessMode::ReadOnly, "test").unwrap();
-    let old_fp = old_graph.fingerprint().unwrap();
-    let old_schema = old_graph.schema().unwrap();
-
-    let extracted = dir.0.path().join("verified");
-    zip::ZipArchive::new(std::fs::File::open(&new_zip).unwrap()).unwrap().extract(&extracted).unwrap();
-    let mut new_graph = Graph::open(&extracted, AccessMode::ReadWrite, "test").unwrap();
-    assert_eq!(new_graph.fingerprint().unwrap(), old_fp);
-    assert_eq!(new_graph.schema().unwrap(), old_schema);
-    run(&mut new_graph, Language::Cypher, "CREATE (:Note {name: 'after upgrade'})");
-    assert_eq!(run(&mut new_graph, Language::Cypher, "MATCH (n) RETURN count(n) AS c").rows[0][0], json!(17));
+fn files_in(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_in(&path));
+        } else {
+            found.insert(path.clone(), std::fs::read(&path).unwrap());
+        }
+    }
+    found
 }

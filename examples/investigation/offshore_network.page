@@ -1,0 +1,68 @@
+{
+  "format": "khonsu-page",
+  "version": 1,
+  "title": "Offshore network",
+  "about": [
+    "User story 3: an investigator maps who stands behind a set of companies.",
+    "",
+    "Graph: a case file from the ICIJ Offshore Leaks database — Panama Papers",
+    "companies registered through Hong Kong, incorporated 2012–2015, with their",
+    "officers and intermediaries. Data © ICIJ, ODbL. Build it with",
+    "examples/datasets (story \"investigation\")."
+  ],
+  "queries": {
+    "entities": { "cypher": "MATCH (e:Entity) RETURN count(e) AS entities" },
+    "officers": { "cypher": "MATCH (o:Officer) RETURN count(o) AS officers" },
+    "busiest": {
+      "cypher": [
+        "MATCH (o:Officer)-[r:OFFICER_OF]->(e:Entity)",
+        "RETURN o.name AS officer, count(e) AS companies",
+        "ORDER BY companies DESC",
+        "LIMIT 40"
+      ]
+    },
+    "companies": { "cypher": ["MATCH (o:Officer)-[r:OFFICER_OF]->(e:Entity)", "WHERE $officer", "RETURN o, r, e", "LIMIT 200"] },
+    "intermediaries": {
+      "cypher": [
+        "MATCH (i:Intermediary)-[r:INTERMEDIARY_OF]->(e:Entity)",
+        "RETURN i.name AS intermediary, count(e) AS companies",
+        "ORDER BY companies DESC",
+        "LIMIT 12"
+      ]
+    },
+    "jurisdictions": { "cypher": ["MATCH (e:Entity)", "RETURN e.jurisdiction AS jurisdiction, count(e) AS companies", "ORDER BY companies DESC"] },
+    "status": { "cypher": ["MATCH (e:Entity)", "RETURN e.status AS status, count(e) AS companies", "ORDER BY companies DESC"] }
+  },
+  "filters": { "officer": { "on": "busiest", "column": "officer", "match": "o.name" } },
+  "root": { "type": "column", "children": [
+    {
+      "id": "intro",
+      "type": "text",
+      "title": "Offshore network",
+      "text": [
+        "People who sit on many companies, and the intermediaries who set them up, are where an investigation starts.",
+        "Pick an officer to see their companies and who else sits on them."
+      ]
+    },
+    { "type": "row", "children": [
+      { "type": "card", "query": "entities", "title": "Companies in the case file" },
+      { "type": "card", "query": "officers", "title": "Officers" }
+    ] },
+    { "type": "row", "children": [
+      { "type": "table", "query": "busiest", "title": "Officers on the most companies", "size": { "weight": 5 } },
+      {
+        "type": "graph",
+        "query": "companies",
+        "title": "Companies of the picked officer",
+        "caption": "name",
+        "group": "jurisdiction",
+        "size": { "weight": 7 }
+      }
+    ] },
+    { "type": "row", "children": [
+      { "type": "table", "query": "intermediaries", "title": "Busiest intermediaries", "size": { "weight": 6 } },
+      { "type": "table", "query": "jurisdictions", "title": "Jurisdictions", "size": { "weight": 3 } },
+      { "type": "table", "query": "status", "title": "Status", "size": { "weight": 3 } }
+    ] }
+  ] }
+}

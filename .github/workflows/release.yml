@@ -27,8 +27,13 @@ jobs:
         with:
           key: aarch64-apple-darwin
 
-      - name: Build release binaries
-        run: cargo build --release --locked --target aarch64-apple-darwin -p khonsugraph -p khonsu-plugin-csv
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.10.1
+
+      # The window is built by nsh in scripts/assemble-app.sh; these are what goes beside it.
+      - name: Build the command line and plugins
+        run: cargo build --release --locked --target aarch64-apple-darwin -p khonsu-cli -p khonsu-plugin-csv
 
       - name: Import signing certificate
         env:
@@ -67,7 +72,7 @@ jobs:
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          scripts/package-macos.sh target/aarch64-apple-darwin/release khonsugraph-macos-arm64.dmg "$VERSION"
+          scripts/package-macos.sh target/aarch64-apple-darwin/release khonsugraph-macos-arm64.dmg "$VERSION" arm64
 
       - uses: actions/upload-artifact@v4
         with:
@@ -85,12 +90,19 @@ jobs:
         with:
           key: x86_64-pc-windows-msvc
 
-      - name: Build release binaries
-        run: cargo build --release --locked -p khonsugraph -p khonsu-plugin-csv
+      - uses: native-shell/setup-nsh@v1
+        with:
+          version: 0.10.1
+
+      # The window is built by nsh in scripts/package-windows.ps1; these are what goes beside it.
+      - name: Build the command line and plugins
+        run: cargo build --release --locked -p khonsu-cli -p khonsu-plugin-csv
 
       - name: Package
         shell: pwsh
-        run: scripts/package-windows.ps1 target/release khonsugraph-windows-x86_64.zip
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches.Groups[1].Value
+          scripts/package-windows.ps1 target/release khonsugraph-windows-x86_64.zip $version
 
       - uses: actions/upload-artifact@v4
         with:

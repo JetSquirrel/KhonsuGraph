@@ -1,0 +1,58 @@
+{
+  "format": "khonsu-page",
+  "version": 1,
+  "title": "A place near the MTR",
+  "about": [
+    "User story 5: someone looking for a place to rent near the MTR.",
+    "",
+    "Graph: Hong Kong MTR lines and stations from OpenStreetMap (© OpenStreetMap",
+    "contributors, ODbL) and Inside Airbnb's Hong Kong listings (CC BY 4.0), each",
+    "listing linked to the stations within an 800 m walk. Build it with",
+    "examples/datasets (story \"renting\")."
+  ],
+  "queries": {
+    "stations": { "cypher": ["MATCH (s:Station)-[r:ON_LINE]->(l:Line)", "RETURN s.name AS station, s.name_zh AS name_zh, l.name AS line", "ORDER BY station"] },
+    "nearby": {
+      "cypher": [
+        "MATCH (l:Listing)-[n:NEAR]->(s:Station)",
+        "WHERE $station AND l.price_hkd <= 1500",
+        "RETURN l.name AS listing, l.price_hkd AS price_hkd, n.walk_minutes AS walk_minutes, l.room_type AS room, l.district AS district",
+        "ORDER BY price_hkd",
+        "LIMIT 50"
+      ]
+    },
+    "map": {
+      "cypher": [
+        "MATCH (l:Listing)-[n:NEAR]->(s:Station)",
+        "WHERE $station",
+        "RETURN l.lat AS lat, l.lng AS lng, l.room_type AS room, l.price_hkd AS price_hkd, l.name AS listing",
+        "LIMIT 1500"
+      ]
+    },
+    "line": { "cypher": ["MATCH (a:Station)-[r:NEXT_TO]->(b:Station)", "RETURN a, r, b"] },
+    "by_district": { "cypher": ["MATCH (l:Listing)", "RETURN l.district AS district, avg(l.price_hkd) AS average_price", "ORDER BY average_price"] },
+    "count": { "cypher": "MATCH (l:Listing)-[n:NEAR]->(s:Station) WHERE $station RETURN count(DISTINCT l) AS listings" }
+  },
+  "filters": { "station": { "on": "stations", "column": "station", "match": "s.name" } },
+  "root": { "type": "column", "children": [
+    { "type": "row", "children": [
+      {
+        "id": "intro",
+        "type": "text",
+        "title": "A place near the MTR",
+        "text": "Pick a station to see the listings within walking distance, cheapest first.",
+        "size": { "weight": 9 }
+      },
+      { "type": "card", "query": "count", "title": "Listings within 800 m", "size": { "weight": 3 } }
+    ] },
+    { "type": "row", "children": [
+      { "type": "table", "query": "stations", "size": { "weight": 4 } },
+      { "type": "table", "query": "map", "size": { "weight": 8 } }
+    ] },
+    { "type": "row", "children": [
+      { "type": "table", "query": "nearby", "title": "Cheapest nearby (HKD per night)" },
+      { "type": "graph", "query": "line", "title": "The network", "caption": "name" }
+    ] },
+    { "type": "table", "query": "by_district", "title": "Average price by district (HKD)" }
+  ] }
+}
