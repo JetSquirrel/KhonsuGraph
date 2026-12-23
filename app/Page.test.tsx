@@ -340,7 +340,7 @@ test("page: unsaved edits follow a page to another graph, and the last graph's r
   await app.type("id:graph-path-input", other);
   await app.waitFor("id:graph-check-ok");
   await app.press("id:graph-submit");
-  await app.waitFor(`text:— ${other.split("/").pop()}`);
+  await app.waitFor(`text:— ${other.split(/[\\/]/).pop()}`);
   await app.waitFor("id:tab-1");
   await app.press("id:tab-1");
   await app.waitFor("id:page-source-editor");
