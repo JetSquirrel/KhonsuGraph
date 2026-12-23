@@ -4,7 +4,7 @@
  */
 import { Clipboard, computed, Scroll, Text, View, type JSX } from "nsh";
 import { DataTable, type DataTableCellClass, type DataTableColumn } from "nsh/base";
-import { isAvailable as desktopMenus, Menu, pickSavePath } from "nsh/desktop";
+import { FileDialog, isAvailable as desktopMenus, Menu } from "nsh/desktop";
 import { CircleX, Copy, Download, X } from "nsh-icon-lucide";
 import { GraphCanvasView } from "../canvas";
 import { formatDuration, tr, trf } from "../i18n";
@@ -93,7 +93,7 @@ export function ResultsPanel(props: { tab: QueryTab; active: boolean }): JSX.Ele
   const exportCsv = async () => {
     try {
       const directory = await call<string>("workspace.exportDir");
-      const path = await pickSavePath({ fileName: "result.csv", directory, filters: [{ name: "CSV", extensions: ["csv"] }] });
+      const path = await FileDialog.saveFile({ fileName: "result.csv", directory, filters: [{ name: "CSV", extensions: ["csv"] }] });
       if (!path) return;
       await call("query.exportCsv", { keep: tab.id, path });
       toast(trf("results.exported", path));

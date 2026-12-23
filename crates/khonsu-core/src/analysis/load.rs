@@ -38,6 +38,12 @@ pub struct LoadSpec {
 /// read ceiling, so a graph of any size reads in pages.
 const PAGE: usize = 50_000;
 
+/// Every relationship but the links rules made between sources (`crate::link`):
+/// they say two nodes are one thing, and counted as relationships they would
+/// raise the degree and rank of whatever several sources report. A type named
+/// in the request is read whole.
+pub(super) const UNLINKED: &str = "(a)-[r]->(b) WHERE r.khonsu_rule IS NULL";
+
 pub fn load(reader: &mut dyn CypherReader, spec: &LoadSpec) -> Result<Network, QueryError> {
     let mut net = Network::new();
     if let Some(text) = &spec.cypher {
@@ -79,7 +85,7 @@ pub fn load(reader: &mut dyn CypherReader, spec: &LoadSpec) -> Result<Network, Q
 
     let weight_column = spec.weight.as_deref().map(|w| format!(", r.{} AS w", ident(w))).unwrap_or_default();
     let patterns: Vec<String> = if spec.types.is_empty() {
-        vec!["(a)-[r]->(b)".into()]
+        vec![UNLINKED.into()]
     } else {
         spec.types.iter().map(|t| format!("(a)-[r:{}]->(b)", ident(t))).collect()
     };

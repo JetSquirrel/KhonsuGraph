@@ -14,6 +14,7 @@ mod page;
 mod evidence;
 mod explore;
 mod investigation;
+mod link;
 mod marketplace;
 mod ontology;
 mod plugin_analysis;
@@ -155,6 +156,11 @@ enum GraphCommand {
     Explore(explore::ExploreArgs),
     /// What supports a node or relationship: its source, plugin and times, with unknowns stated and secrets masked.
     Evidence(evidence::EvidenceArgs),
+    /// Link records of different sources that hold the same value, such as one address two sources report. A rule is written once and applied after every sync.
+    Link {
+        #[command(subcommand)]
+        command: link::LinkCommand,
+    },
     /// Keep a graph's records in a file, and say what changed between two. A record is only called removed when its source was read completely.
     Snapshot {
         #[command(subcommand)]
@@ -578,6 +584,7 @@ fn run_graph(command: GraphCommand) -> Result<Value, CliError> {
             })?;
             Ok(serde_json::to_value(report).expect("report serializes"))
         }
+        GraphCommand::Link { command } => link::link(command),
         GraphCommand::Analyze(args) => analyze::analyze(args),
         GraphCommand::Explore(args) => explore::explore(args),
         GraphCommand::Evidence(args) => evidence::evidence(args),

@@ -55,6 +55,22 @@ khonsu graph explore --db graphs/aws --from shop/cidr:internet --to shop/1234567
 
 The output holds `complete`, `limits` (`hops`, `nodes`, `edges`), `depth_reached`, `starts`, `missing_starts`, `hops` (`depth`, `from`, `to`, `edge`, `rel_type`, `along`, `text`), `graph` and, with `--to`, `path` (`to`, `found`, `hops`). A value above a ceiling is refused, not lowered.
 
+## Links between sources
+
+```sh
+khonsu graph link preview --db graphs/case --file same-ip.json   # writes nothing
+khonsu graph link add --db graphs/case --file same-ip.json       # saves the rule and links; --force replaces a rule
+khonsu graph link list --db graphs/case
+khonsu graph link remove same-ip --db graphs/case                # the rule and its links
+```
+
+```json
+{"id": "same-ip", "from": {"label": "IP", "property": "name"}, "to": {"label": "IP", "property": "name"},
+ "compare": "ip", "sources": ["firewall", "endpoint"]}
+```
+
+`from` and `to` may be different labels; `relationship` is `SAME_AS` unless given; `compare` is `exact` (the default), `ignore_case` or `ip`; `sources` names two or more of the graph's sources. `preview` gives `links`, a `sample` with the evidence for each, and `skipped` by reason: `empty`, `not_text`, `not_an_address`, `local_address` (loopback, link-local), `shared_by_too_many` (over 20 records). A sync's report has the same per rule under `links`. Errors: `rule` (the file or a source is wrong), `exists`, `not_found`, `locked` (close the graph in the window first).
+
 ## Evidence
 
 ```sh

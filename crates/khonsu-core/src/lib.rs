@@ -10,6 +10,7 @@ pub mod engine;
 pub mod evidence;
 pub mod explore;
 pub mod investigation;
+pub mod link;
 pub mod location;
 pub mod lock;
 pub mod marketplace;

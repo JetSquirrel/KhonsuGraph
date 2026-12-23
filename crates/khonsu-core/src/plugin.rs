@@ -7,6 +7,7 @@
 //! running executable (`plugins/<id>/` or a bare `khonsu-plugin-<id>` binary).
 
 use crate::engine::{Graph, QueryError};
+use crate::link::{self, RuleReport};
 use crate::merge::{next_sync_stamp, EdgePattern, MergeStats, Merger};
 use crate::settings::{self, LastSync, RunStatus, Source, SyncRun};
 use crate::{secrets, util};
@@ -1093,6 +1094,10 @@ pub struct SyncReport {
     pub elapsed_ms: u64,
     /// This sync as kept on the source. `status` says whether it was complete.
     pub run: SyncRun,
+    /// What the graph's link rules came to once the records were in; empty
+    /// when it has none. See [`crate::link`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<RuleReport>,
 }
 
 /// Builds the request a source sends to its plugin, secrets included.
@@ -1301,6 +1306,14 @@ pub fn sync_source_with(
         // Only a source enumerated whole can say that something has gone.
         let (merge, patterns) = merger.finish(!append && mode == SyncMode::Full && end.complete, &source.patterns)?;
         Ok((end, merge, patterns))
+    })
+    .map(|(end, mut merge, patterns)| {
+        // The records are in whatever becomes of the links between them.
+        let links = link_records(graph).unwrap_or_else(|why| {
+            merge.warnings.push(format!("the records are synced, but not linked to other sources': {why}"));
+            Vec::new()
+        });
+        (end, merge, patterns, links)
     });
 
     // Re-read sources.json under lock and merge only sync state fields so
@@ -1329,7 +1342,7 @@ pub fn sync_source_with(
             message,
         };
         match outcome {
-            Ok((end, merge, patterns)) => {
+            Ok((end, merge, patterns, links)) => {
                 // A partial sync may have missed changes before its cursor, so the
                 // next one starts from the same place.
                 let advanced = end.complete && end.cursor.is_some();
@@ -1376,6 +1389,7 @@ pub fn sync_source_with(
                     merge,
                     elapsed_ms: started.elapsed().as_millis() as u64,
                     run: this_run,
+                    links,
                 }))
             }
             Err(err) => {
@@ -1403,6 +1417,15 @@ pub fn sync_source_with(
         }
     })?;
     report
+}
+
+/// Applies the graph's link rules. Without any, nothing is read.
+fn link_records(graph: &mut Graph) -> Result<Vec<RuleReport>, String> {
+    let rules = link::rules_of(graph.path()).map_err(|err| err.to_string())?;
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    graph.apply_links(&rules).map_err(|err| err.message)
 }
 
 fn collect_secret_tokens(value: &serde_json::Value, out: &mut Vec<String>) {

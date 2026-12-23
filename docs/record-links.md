@@ -1,6 +1,7 @@
-# Links between sources (design)
+# Links between sources
 
-Status: proposed. Nothing here is built yet.
+Two sources that know the same machine or account each have their own record of it. A
+link rule says which values mean the same thing, and keeps those records linked.
 
 ## The problem
 
@@ -17,7 +18,7 @@ WORKSTATION5 connects to 172.18.39.6, which is WORKSTATION6:
 | The same, with equal addresses linked | a path, if arrows are ignored |
 | The same, with each address also linked to its host | a path along the arrows |
 
-Today's ways around it don't hold. A source can't link records of other sources (the
+The ways around it without a rule don't hold. A source can't link records of other sources (the
 edge is skipped). A relationship written by hand is lost when either end is missing
 from one full sync, and when the graph is rebuilt.
 
@@ -39,7 +40,8 @@ records that match it.
 
 - `from` and `to` may differ: an `IP`'s `name` and an `Instance`'s `private_ip`, linked
   as `ADDRESS_OF`.
-- `compare` is `exact`, `ignore_case` or `ip`. `ip` reads both ends as addresses, so
+- `relationship` is `SAME_AS` unless given.
+- `compare` is `exact` unless given, `ignore_case` or `ip`. `ip` reads both ends as addresses, so
   two spellings of one IPv6 address match.
 - `sources` is required. Naming them says that an equal value means the same thing in
   all of them. Two networks that both use 10.0.0.0/8 don't belong in one rule.
@@ -70,9 +72,17 @@ A wrong link is worse than a missing one: it invents a path. So a rule leaves ou
 - empty values, and with `ip` also loopback, link-local, multicast and unspecified
   addresses, which mean another machine on each machine;
 - a value more than 20 records share, which is likely a gateway or a placeholder;
-- pairs from the same source, which already had the chance to say they are the same.
+- pairs from the same source, which had its own chance to say they are the same.
 
-Preview and each sync report count what was left out, and why.
+Preview and each sync count the first two, by reason, under `skipped`:
+
+| Reason | Counts |
+| --- | --- |
+| `empty`, `not_text` | records with nothing to compare, or a list, map or yes/no |
+| `not_an_address`, `local_address` | with `ip`, records whose value is no address, or one that every machine has |
+| `shared_by_too_many` | values more than 20 records share |
+
+A rule that would make more than 200,000 links makes none, and is refused.
 
 What it can't see: an address that moved to another machine between two sources'
 recordings. The evidence text names the sources, so a person can check their times.
@@ -86,34 +96,21 @@ khonsu graph link list    --db graphs/case
 khonsu graph link remove  --db graphs/case same-ip               # and its links
 ```
 
-The sync report gains `links`: written, removed, left out by reason.
+`add` refuses an `id` the graph already has; `--force` replaces that rule. `add` and
+`remove` write to the graph, so close it in the window first. A sync through the window
+applies the rules like any other. Its report has `links`: for each rule, how many links
+it has now, how many were written and removed, and what was skipped.
 
-## What it touches
+## How the rest of KhonsuGraph treats a link
 
-| Part | Change |
-| --- | --- |
-| `khonsu-core`: new `link.rs` | rules, matching, writing the differences |
-| `plugin.rs` | runs the rules at the end of `sync_source` |
-| `evidence.rs` | a record with `khonsu_rule` is `derived` and names its rule |
-| `explore.rs` | `SAME_AS` both ways |
-| `snapshot.rs` | leaves links out, and lists the rules: the links follow from records it already holds, and without a source would read as `not_seen` |
-| `khonsu-cli`, `skills/khonsugraph` | the commands, and when an agent should propose a rule |
+- **`graph analyze` leaves links out,** or whatever several sources report would rank
+  higher for it. Name the type (`--type SAME_AS`) to count them.
+- **`graph snapshot` doesn't keep them.** They follow from the records it does keep, and
+  no source could say that one has gone. It counts them by rule, and a diff warns when
+  the counts differ.
+- **A saved investigation reads as changed** when the links have, since a path may rest
+  on them.
+- **A relationship written by hand is left alone,** even a `SAME_AS`.
 
-Not in the first version: a window for rules, fuzzy matching, one merged node, and
-matching on time.
-
-## Done when
-
-- The recording above, one source per host, gives the path to WORKSTATION6 with one
-  rule, and `graph evidence` says why.
-- That link survives a sync without the address followed by one with it, and a rebuild.
-- Loopback addresses in two sources are not linked.
-- Two sources a rule doesn't name are not linked, though their values match.
-- A sync that changes nothing writes no links.
-
-## To decide
-
-1. **Algorithms.** `graph analyze` would count `SAME_AS` as an ordinary relationship and
-   inflate degree and PageRank. Proposed: leave links out unless asked for.
-2. **The cap of 20.** A guess, not measured. Proposed: fixed at first, and a setting
-   once real data shows it wrong.
+There is no window for rules, no fuzzy matching, no merging of nodes, and no matching on
+time. The cap of 20 is a guess that no real data has tested yet.

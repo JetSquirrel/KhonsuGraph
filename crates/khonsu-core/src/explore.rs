@@ -9,6 +9,7 @@
 //! anything: see `docs/investigation-gates.md`.
 
 use crate::engine::{Graph, QueryError};
+use crate::link::SAME_AS;
 use crate::result::{GraphCollector, GraphData, GraphEdge, GraphNode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
@@ -279,34 +280,38 @@ impl Graph {
             Direction::In => &[false],
             Direction::Both => &[true, false],
         };
+        let mut asked: Vec<(bool, Option<&str>)> = ways.iter().flat_map(|along| types.iter().map(move |name| (*along, *name))).collect();
+        // Two records of one thing are one place, whichever way the
+        // relationship between them happens to be stored.
+        if request.direction != Direction::Both && types.iter().any(|name| name.is_none_or(|name| name == SAME_AS)) {
+            asked.push((request.direction == Direction::In, Some(SAME_AS)));
+        }
         let params = Map::from_iter([("ids".to_string(), json!(frontier))]);
         let rows = request.max_edges + 1;
 
         let mut walks = Vec::new();
-        for along in ways.iter().copied() {
-            for rel_type in &types {
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(None);
-                }
-                let rel = rel_type.map(|name| format!("r:{name}")).unwrap_or_else(|| "r".into());
-                let pattern = if along { format!("(n)-[{rel}]->(m)") } else { format!("(n)<-[{rel}]-(m)") };
-                let text = format!("MATCH {pattern} WHERE id(n) IN $ids RETURN n, r, m ORDER BY id(r) LIMIT {rows}");
-                let mut collector = GraphCollector::default();
-                for row in self.raw_cypher(&text, &params)? {
-                    row.iter().for_each(|value| collector.visit(value));
-                }
-                let data = collector.finish().unwrap_or_default();
-                let by_id: BTreeMap<i64, GraphNode> = data.nodes.into_iter().map(|node| (node.id, node)).collect();
-                for edge in data.edges {
-                    let (from, to) = if along { (edge.source, edge.target) } else { (edge.target, edge.source) };
-                    if let Some(node) = by_id.get(&to) {
-                        walks.push(Walk {
-                            from,
-                            to: node.clone(),
-                            edge,
-                            along,
-                        });
-                    }
+        for (along, rel_type) in asked {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let rel = rel_type.map(|name| format!("r:{name}")).unwrap_or_else(|| "r".into());
+            let pattern = if along { format!("(n)-[{rel}]->(m)") } else { format!("(n)<-[{rel}]-(m)") };
+            let text = format!("MATCH {pattern} WHERE id(n) IN $ids RETURN n, r, m ORDER BY id(r) LIMIT {rows}");
+            let mut collector = GraphCollector::default();
+            for row in self.raw_cypher(&text, &params)? {
+                row.iter().for_each(|value| collector.visit(value));
+            }
+            let data = collector.finish().unwrap_or_default();
+            let by_id: BTreeMap<i64, GraphNode> = data.nodes.into_iter().map(|node| (node.id, node)).collect();
+            for edge in data.edges {
+                let (from, to) = if along { (edge.source, edge.target) } else { (edge.target, edge.source) };
+                if let Some(node) = by_id.get(&to) {
+                    walks.push(Walk {
+                        from,
+                        to: node.clone(),
+                        edge,
+                        along,
+                    });
                 }
             }
         }

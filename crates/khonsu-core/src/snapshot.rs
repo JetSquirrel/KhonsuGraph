@@ -9,6 +9,7 @@
 use crate::engine::{Graph, QueryError};
 use crate::evidence::{self, Field, SourceCoverage};
 use crate::investigation::{check_header, compare, content_hash, write_whole, FileError, Fingerprint, GraphState};
+use crate::link::RULE_PROPERTY;
 use crate::merge::{ID_PROPERTY, SOURCE_PROPERTY};
 use crate::result::GraphData;
 use crate::settings::{RunStatus, Source};
@@ -73,6 +74,10 @@ pub struct Snapshot {
     /// matched between snapshots, so they are counted and not kept.
     pub unstable_nodes: u64,
     pub unstable_relationships: u64,
+    /// Links rules made between sources, counted by rule and not kept: they
+    /// follow from the records, and no source could say one has gone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, u64>,
 }
 
 impl Snapshot {
@@ -169,7 +174,12 @@ fn from_records(data: &GraphData, fingerprint: Fingerprint, graph_path: &Path, s
 
     let mut relationships = Vec::new();
     let mut unstable_relationships = 0;
+    let mut links = BTreeMap::new();
     for edge in &data.edges {
+        if let Some(rule) = text(&edge.properties, RULE_PROPERTY) {
+            *links.entry(rule).or_default() += 1;
+            continue;
+        }
         let (Some(id), Some(from), Some(to)) = (text(&edge.properties, ID_PROPERTY), stable.get(&edge.source), stable.get(&edge.target)) else {
             unstable_relationships += 1;
             continue;
@@ -217,6 +227,7 @@ fn from_records(data: &GraphData, fingerprint: Fingerprint, graph_path: &Path, s
         relationships,
         unstable_nodes,
         unstable_relationships,
+        links,
     }
 }
 
@@ -411,6 +422,14 @@ pub fn diff(before: &Snapshot, after: &Snapshot, max_changes: usize) -> Diff {
     }
     if before.captured_at > after.captured_at {
         warnings.push("The earlier snapshot was captured after the later one, so additions and removals read backwards.".into());
+    }
+    if before.links != after.links {
+        let total = |snapshot: &Snapshot| snapshot.links.values().sum::<u64>();
+        warnings.push(format!(
+            "Links made by rules are not compared: there were {} in the earlier snapshot and {} in the later one.",
+            total(before),
+            total(after)
+        ));
     }
     let unstable = before.unstable_nodes + before.unstable_relationships + after.unstable_nodes + after.unstable_relationships;
     if unstable > 0 {

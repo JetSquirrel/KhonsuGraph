@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # Kept at the version of the `nsh` that builds the app.
-nsh-core = "0.10.0"
+nsh-core = "0.11.0"
 khonsu-core.workspace = true
 khonsu-page.workspace = true
 serde.workspace = true

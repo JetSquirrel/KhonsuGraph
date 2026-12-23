@@ -13,6 +13,7 @@
 //! [`Field::Unknown`], not confirmed.
 
 use crate::explore::{explain_hop, Exploration, Hop};
+use crate::link::RULE_PROPERTY;
 use crate::merge::{ID_PROPERTY, PLUGIN_PROPERTY, SOURCE_PROPERTY, SYNCED_AT_PROPERTY};
 use crate::result::{GraphData, GraphEdge, GraphNode};
 use crate::settings::{RunStatus, Source};
@@ -325,6 +326,8 @@ fn provenance(properties: &Map<String, Json>, source: Option<String>, sources: &
         None => None,
     });
     let coverage = source.as_deref().map_or(Field::Unknown, |id| coverage_of(id, sources));
+    // A link between sources: no source said it, a rule did.
+    let rule = text(properties, RULE_PROPERTY);
     Evidence {
         evidence_id: String::new(),
         stable: false,
@@ -333,14 +336,18 @@ fn provenance(properties: &Map<String, Json>, source: Option<String>, sources: &
         types: Vec::new(),
         from: None,
         to: None,
-        assertion: if source.is_some() { Assertion::Explicit } else { Assertion::Unknown },
+        assertion: match (&source, &rule) {
+            (Some(_), _) => Assertion::Explicit,
+            (None, Some(_)) => Assertion::Derived,
+            (None, None) => Assertion::Unknown,
+        },
         source: source.into(),
         plugin: text(properties, PLUGIN_PROPERTY).into(),
         record_written_at: properties.get(SYNCED_AT_PROPERTY).and_then(Json::as_u64).into(),
         source_last_successful_sync: last_ok.into(),
         source_snapshot: coverage.known().filter(|coverage| coverage.status == RunStatus::Complete).map(|coverage| coverage.run_id.clone()).into(),
         source_coverage: coverage,
-        rule_id: Field::Unknown,
+        rule_id: rule.into(),
         confidence: Confidence::of(properties).into(),
         evidence: text(properties, EVIDENCE_PROPERTY).into(),
         properties: own,

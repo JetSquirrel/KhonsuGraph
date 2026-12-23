@@ -424,7 +424,7 @@ pub fn load_profiles(
         skip += NODE_PAGE;
     }
     let patterns: Vec<String> = if spec.types.is_empty() {
-        vec!["(a)-[r]->(b)".into()]
+        vec![super::load::UNLINKED.into()]
     } else {
         spec.types
             .iter()

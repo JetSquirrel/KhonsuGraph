@@ -98,7 +98,9 @@ says what changed between two points. See [saved investigations](docs/investigat
 What is kept in the graph and what in files follows two rules; see
 [what goes in a graph](docs/graph-contents.md). `khonsu graph ontology` says what a
 graph's labels mean, whether a graph can answer a question, and how two
-concepts connect in it; see [ontology](docs/ontology.md).
+concepts connect in it; see [ontology](docs/ontology.md). `khonsu graph link` joins
+records of one thing that several sources report; see
+[links between sources](docs/record-links.md).
 
 A template asks a question the same way each time, read-only and within caps,
 and a report keeps the answer so a reviewer can check it and run it again:

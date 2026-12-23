@@ -80,7 +80,7 @@ jobs:
 
       - uses: native-shell/setup-nsh@v1
         with:
-          version: 0.10.1
+          version: 0.11.0
 
       - name: Type check
         run: nsh check
