@@ -18,8 +18,11 @@ test("sidebar schema lists labels, relationship types and their counts", async (
   // Three people, two companies.
   const texts = app.texts();
   expect(texts[texts.indexOf("Person") + 1]).toBe("3");
-  // A company is an Organization by the test mapping, said between its name and its count.
-  expect(texts.slice(texts.indexOf("Company") + 1, texts.indexOf("Company") + 3)).toEqual(["Organization", "2"]);
+  // A company is an Organization by the test mapping, said between its name and its count once the
+  // ontology, read after the schema, is in.
+  await app.waitFor("id:concept-Organization");
+  const meant = app.texts();
+  expect(meant.slice(meant.indexOf("Company") + 1, meant.indexOf("Company") + 3)).toEqual(["Organization", "2"]);
   // No tables in this graph, so no heading for them.
   expect(app.shows("text:Tables")).toBe(false);
 });

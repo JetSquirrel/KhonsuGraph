@@ -266,7 +266,10 @@ test("shell: Enter opens the path as typed, not the one checked before it", asyn
   await app.waitFor("id:graph-form-open");
   await app.type("id:graph-path-input", path);
   await app.waitFor("id:graph-check-ok");
-  await Promise.all([app.type("id:graph-path-input", "-no-such-graph"), app.keyboard.press("enter")]);
+  // Enter lands while the rest is typed, with the check on screen still behind. The first key goes in
+  // before it: an Enter ahead of every key would rightly open the good path and close the dialog.
+  await app.type("id:graph-path-input", "-");
+  await Promise.all([app.type("id:graph-path-input", "no-such-graph"), app.keyboard.press("enter")]);
   await app.waitFor("id:graph-check-warning");
   expect(app.shows("id:graph-form-open")).toBe(true);
   // And a good path is opened without waiting to see that it is one.
