@@ -1,6 +1,6 @@
 [package]
 name = "khonsu-page"
-description = "KhonsuGraph .page pages: a JSON layout of blocks over a graph and an investigation report; read, validate, filter and check"
+description = "KhonsuGraph .page pages: a JSON layout of blocks over a graph and an investigation report; read, validate and check"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,8 +8,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
-chrono-tz = "0.10.4"
 khonsu-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

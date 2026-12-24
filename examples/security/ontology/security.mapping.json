@@ -2,7 +2,7 @@
   "format": "khonsu-mapping",
   "version": 1,
   "id": "security-example",
-  "revision": "2",
+  "revision": "3",
   "description": "What the labels and types of the security example (examples/datasets, story security) mean: ATT&CK objects and OTRF Sysmon recordings.",
   "status": "draft",
   "labels": [
@@ -22,6 +22,7 @@
     { "type": "SPAWNED", "relationship": "started" },
     { "type": "STARTED", "relationship": "acts_on" },
     { "type": "CONNECTED_TO", "relationship": "communicated_with" },
+    { "type": "ADDRESS_OF", "relationship": "address_of" },
     { "type": "INDICATES", "relationship": "indicates" },
     { "type": "USES", "relationship": "uses" },
     { "type": "IN_TACTIC", "relationship": "in_tactic" },

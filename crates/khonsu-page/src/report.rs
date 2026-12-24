@@ -79,9 +79,14 @@ pub struct EvidenceView {
 /// `report` as written in a page, as a path. A page is a file someone may have
 /// been sent: it reads a report from its own folder down, nowhere else.
 pub fn path_beside(page: &Path, report: &str) -> Result<PathBuf, String> {
-    let relative = Path::new(report);
-    if report.contains('\\') || !relative.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir)) {
-        return Err(format!("report {report:?}: give a path from the page's own folder, without .."));
+    beside(page, "report", report)
+}
+
+/// A file or folder the page names under `key`, in its own folder or below.
+pub fn beside(page: &Path, key: &str, written: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(written);
+    if written.contains('\\') || !relative.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir)) {
+        return Err(format!("{key} {written:?}: give a path from the page's own folder, without .."));
     }
     Ok(page.parent().unwrap_or(Path::new("")).join(relative))
 }

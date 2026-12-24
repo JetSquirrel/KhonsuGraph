@@ -15,7 +15,7 @@
     "nearby": {
       "cypher": [
         "MATCH (l:Listing)-[n:NEAR]->(s:Station)",
-        "WHERE $station AND l.price_hkd <= 1500",
+        "WHERE l.price_hkd <= 1500",
         "RETURN l.name AS listing, l.price_hkd AS price_hkd, n.walk_minutes AS walk_minutes, l.room_type AS room, l.district AS district",
         "ORDER BY price_hkd",
         "LIMIT 50"
@@ -24,23 +24,21 @@
     "map": {
       "cypher": [
         "MATCH (l:Listing)-[n:NEAR]->(s:Station)",
-        "WHERE $station",
         "RETURN l.lat AS lat, l.lng AS lng, l.room_type AS room, l.price_hkd AS price_hkd, l.name AS listing",
         "LIMIT 1500"
       ]
     },
     "line": { "cypher": ["MATCH (a:Station)-[r:NEXT_TO]->(b:Station)", "RETURN a, r, b"] },
     "by_district": { "cypher": ["MATCH (l:Listing)", "RETURN l.district AS district, avg(l.price_hkd) AS average_price", "ORDER BY average_price"] },
-    "count": { "cypher": "MATCH (l:Listing)-[n:NEAR]->(s:Station) WHERE $station RETURN count(DISTINCT l) AS listings" }
+    "count": { "cypher": "MATCH (l:Listing)-[n:NEAR]->(s:Station) RETURN count(DISTINCT l) AS listings" }
   },
-  "filters": { "station": { "on": "stations", "column": "station", "match": "s.name" } },
   "root": { "type": "column", "children": [
     { "type": "row", "children": [
       {
         "id": "intro",
         "type": "text",
         "title": "A place near the MTR",
-        "text": "Pick a station to see the listings within walking distance, cheapest first.",
+        "text": "Listings within walking distance of an MTR station, cheapest first.",
         "size": { "weight": 9 }
       },
       { "type": "card", "query": "count", "title": "Listings within 800 m", "size": { "weight": 3 } }

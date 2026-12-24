@@ -12,7 +12,7 @@ HawDB product.
 | --- | --- |
 | `app/` | The desktop app, on [Native Shell (NSH)](https://nsh.dev): the window in TSX (`App.tsx`, `src/`), [nsh-graph](https://github.com/JetSquirrel/nsh-graph) for the canvas, and its Rust in `ext/khonsugraph-native`, which reaches the graph through `khonsu-core` |
 | `crates/khonsu-core` | HawDB access, writer lock, results, schema, plugin host, merge writer, settings |
-| `crates/khonsu-page` | `.page` pages, a JSON layout of blocks over a graph and a report: reading, checking, filters, comments, and the window link |
+| `crates/khonsu-page` | `.page` pages, a JSON layout of blocks over a graph and a report: reading, checking, comments, and the window link |
 | `crates/khonsu-cli` | `khonsu`, the windowless JSON CLI for agents and scripts; packages ship it beside the window |
 | `crates/khonsu-plugin-protocol` | The data-source plugin protocol (JSON lines over stdio); see [docs/plugins.md](docs/plugins.md) to write a plugin in any language |
 | `plugins/csv` | The built-in CSV plugin |
@@ -98,7 +98,9 @@ says what changed between two points. See [saved investigations](docs/investigat
 What is kept in the graph and what in files follows two rules; see
 [what goes in a graph](docs/graph-contents.md). `khonsu graph ontology` says what a
 graph's labels mean, whether a graph can answer a question, and how two
-concepts connect in it; see [ontology](docs/ontology.md).
+concepts connect in it; see [ontology](docs/ontology.md). `khonsu graph link` joins
+records of one thing that several sources report; see
+[links between sources](docs/record-links.md).
 
 A template asks a question the same way each time, read-only and within caps,
 and a report keeps the answer so a reviewer can check it and run it again:
@@ -118,8 +120,7 @@ missing. See [templates](docs/templates.md) and [reports](docs/reports.md).
 KhonsuGraph pins HawDB to 0.54.0. The tests hold a graph saved by it to a fixed
 schema, answers and fingerprint, and check that graphs saved by 0.34.0, 0.39.0
 and 0.41.0 are refused and left as they were. See the
-[0.54](docs/hawdb-0.54-upgrade.md), [0.41](docs/hawdb-0.41-upgrade.md), [0.34](docs/hawdb-0.34-upgrade.md), [0.27](docs/hawdb-0.27-upgrade.md), [0.24](docs/hawdb-0.24-upgrade.md), [0.22](docs/hawdb-0.22-upgrade.md), [0.19](docs/hawdb-0.19-upgrade.md), [0.15](docs/hawdb-0.15-upgrade.md), [0.12](docs/hawdb-0.12-upgrade.md) and [0.11 validation](docs/hawdb-0.11-upgrade.md)
-for earlier database compatibility checks.
+[0.54 upgrade notes](docs/hawdb-0.54-upgrade.md).
 
 - Graphs written before HawDB 0.46, by every KhonsuGraph build up to v0.4.0,
   cannot be read and report `old_format`: 0.46 changed the storage format
@@ -146,10 +147,7 @@ for earlier database compatibility checks.
   8601 strings. `labels(n)`, `reduce` and string concatenation with `+` work
   by 0.41, and `trim` by 0.54; `keys()`, `properties()`,
   `toLower`/`toUpper`, `UNION` and path variables outside `shortestPath`
-  still fail, and SQL still refuses `WHERE true`. So an unpicked page filter
-  is `true` in Cypher, and in SQL
-  `("col" IS NULL OR "col" IS NOT NULL)` on the column a pick compares:
-  true for every row either way, as DuckLocal's `TRUE`.
+  still fail, and SQL still refuses `WHERE true`.
 - HawDB's `LOAD CSV` stays off, so a query or a page cannot read files
   from disk; CSV files come in through a data source.
 - SQL numbers are exact decimals since 0.25 (`SELECT 1.5`, `DECIMAL`

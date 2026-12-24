@@ -3,8 +3,7 @@
  * and an investigation report, drawn as a tab of the workspace, with its source and review comments.
  *
  * A page is data: an agent writes it from what an investigation found, and nothing in it runs as code. Its
- * queries run on the window's graph, read-only. A filter makes a block pickable: a click on a table row or
- * a graph node picks a value, and every query that reads `$name` re-runs with it. The toolbar's source
+ * queries run on the window's graph, read-only. The toolbar's source
  * toggle swaps the body for the file's text in an editor; a save reloads, and a save that no longer reads
  * as a page keeps the last working one up and says why above it.
  *

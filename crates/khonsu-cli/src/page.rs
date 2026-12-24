@@ -1,4 +1,4 @@
-//! `.page` commands and the window link: check, comments, presence, open.
+//! `.page` commands and the window link: check, comments, open.
 //! After DuckLocal's commands of the same names.
 
 use std::path::{Path, PathBuf};
@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use khonsu_core::{normalize_path, AccessMode, Graph, Language, OpenError};
 use khonsu_page::comments::{self, Author};
-use khonsu_page::presence::{self, Activity};
 use khonsu_page::remote::{self, CheckRequest, Message, OpenRequest, QueryRequest, StateRequest, SyncRequest};
 use serde_json::{json, Value};
 
@@ -54,21 +53,6 @@ pub struct CommentsArgs {
     /// Start a thread on a block.
     #[arg(long, value_name = "BLOCK")]
     pub add: Option<String>,
-}
-
-#[derive(Args)]
-pub struct PresenceArgs {
-    /// The .page file being worked on.
-    pub file: PathBuf,
-    /// editing, reading, or idle (done).
-    #[arg(long)]
-    pub doing: String,
-    /// Blocks, comma-separated; with editing, blocks about to be added may be named.
-    #[arg(long, value_delimiter = ',')]
-    pub block: Vec<String>,
-    /// The name shown; default KHONSU_AGENT, else the agent the environment names.
-    #[arg(long)]
-    pub agent: Option<String>,
 }
 
 #[derive(Args)]
@@ -310,26 +294,6 @@ pub fn comments(args: CommentsArgs) -> Result<Value, CliError> {
             })
         }
     })
-}
-
-pub fn presence(args: PresenceArgs) -> Result<Value, CliError> {
-    let activity = Activity::parse(&args.doing)
-        .ok_or_else(|| CliError::usage(format!("--doing {:?}: say reading, editing or idle", args.doing)))?;
-    let source = std::fs::read_to_string(&args.file).map_err(|e| CliError::new("io", e.to_string()))?;
-    // A block the spec does not have would mark nothing; editing may name a
-    // block about to be added.
-    if !args.block.is_empty() && activity != Activity::Editing {
-        let known = comments::block_names(&source);
-        if let Some(missing) = args.block.iter().find(|block| !known.contains(block)) {
-            return Err(CliError::usage(format!(
-                "{}: no block named {missing:?}; blocks: {}",
-                args.file.display(),
-                known.join(", ")
-            )));
-        }
-    }
-    let delivered = presence::announce_as(&args.file, activity, args.block, args.agent.unwrap_or_else(presence::agent_name));
-    Ok(json!({ "delivered": delivered }))
 }
 
 /// The desktop app, to start when no window runs: the program `nsh package`

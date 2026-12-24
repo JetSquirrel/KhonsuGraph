@@ -1,24 +1,19 @@
 //! `page.*` methods (see `lib.rs`): `.page` pages, a file that lays out blocks over queries.
 //!
-//! Reading, checking, filters, reports and comments live in `khonsu-page`; this module runs a spec on
+//! Reading, checking, reports and comments live in `khonsu-page`; this module runs a spec on
 //! the window's graph and prepares what each panel draws (`run`, `prepare`), watches its files
 //! (`watch`), and tells the source editor what is wrong. The window draws.
 //!
-//! Each open page keeps a little here, by its path as the window names it: the spec its
-//! panels came from and each query's last outcome, so a pick re-runs only the queries it
-//! narrows, and the stamps its files are watched by.
+//! Each open page keeps a little here, by its path as the window names it: the stamps its
+//! files are watched by.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use khonsu_page::comments::{self, Author, Comments};
-use khonsu_page::filter::Pick;
-use khonsu_page::model::{self, Spec};
-use khonsu_page::zone::Zone;
-use serde::Deserialize;
+use khonsu_page::model;
 use serde_json::{json, Map, Value as Json};
 
 use crate::{arg, error_of, unknown, Reply};
@@ -27,54 +22,19 @@ pub mod prepare;
 pub mod run;
 pub mod watch;
 
-use run::{Outcomes, Picks, Run};
+use run::Run;
 use watch::{FileStamp, Watch};
 
 /// What an open page keeps between calls.
 #[derive(Default)]
 struct Board {
-    /// The spec the panels on screen came from: which filters exist and which block each picks on.
-    spec: Option<Arc<Spec>>,
-    /// Each query's last outcome and the statement that produced it.
-    outcomes: Outcomes,
     watch: Option<Watch>,
-    /// The latest `page.load`: an earlier one that lands after it, or after the tab closed, keeps nothing.
-    load: u64,
 }
-
-static LOADS: AtomicU64 = AtomicU64::new(1);
 
 static BOARDS: LazyLock<Mutex<HashMap<String, Board>>> = LazyLock::new(Mutex::default);
 
 fn boards() -> MutexGuard<'static, HashMap<String, Board>> {
     BOARDS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A pick as the window keeps it between calls.
-#[derive(Deserialize)]
-struct PickArg {
-    column: String,
-    #[serde(default)]
-    expr: Option<String>,
-    values: Vec<Json>,
-}
-
-fn picks_arg(args: &Json) -> Result<Picks, String> {
-    let picks: Option<HashMap<String, PickArg>> = arg(args, "picks")?;
-    Ok(picks
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(name, pick)| (name, Pick { column: pick.column, expr: pick.expr, values: pick.values }))
-        .collect())
-}
-
-fn picks_json(picks: &Picks) -> Json {
-    Json::Object(
-        picks
-            .iter()
-            .map(|(name, pick)| (name.clone(), json!({"column": pick.column, "expr": pick.expr, "values": pick.values, "text": pick.values.iter().map(run::pick_text).collect::<Vec<_>>()})))
-            .collect(),
-    )
 }
 
 fn path_arg(args: &Json) -> Result<String, String> {
@@ -93,9 +53,8 @@ fn kind_name(kind: crate::query::ColumnKind) -> &'static str {
     }
 }
 
-/// One run as the window reads it. A result whose id is in `have` is one the window still
-/// holds: only its id goes back, not its rows again.
-fn run_json(path: &Path, run: &Run, have: &[u64]) -> Json {
+/// One run as the window reads it.
+fn run_json(path: &Path, run: &Run) -> Json {
     let Some(spec) = &run.spec else {
         return json!({"specError": run.spec_error});
     };
@@ -103,24 +62,16 @@ fn run_json(path: &Path, run: &Run, have: &[u64]) -> Json {
         .results
         .iter()
         .map(|(name, ran)| {
-            let value = if have.contains(&ran.id) {
-                json!({"id": ran.id})
-            } else {
-                let result = &ran.result;
-                let columns: Vec<Json> = result.columns.iter().map(|column| json!({"name": column.name, "kind": kind_name(column.kind)})).collect();
-                json!({"id": ran.id, "columns": columns, "rows": result.rows, "truncated": result.truncated, "graph": result.graph})
-            };
-            (name.clone(), value)
+            let result = &ran.result;
+            let columns: Vec<Json> = result.columns.iter().map(|column| json!({"name": column.name, "kind": kind_name(column.kind)})).collect();
+            (name.clone(), json!({"id": ran.id, "columns": columns, "rows": result.rows, "truncated": result.truncated, "graph": result.graph}))
         })
         .collect();
-    let statements: Map<String, Json> = run.outcomes.iter().map(|(name, (statement, _))| (name.clone(), json!(statement))).collect();
     json!({
         "specError": null,
         "spec": {
             "title": spec.title,
-            "timezone": spec.timezone.as_deref().and_then(Zone::parse).map(|zone| zone.label()),
-            "queries": spec.queries.iter().map(|q| json!({"name": q.name, "language": q.language, "text": q.text})).collect::<Vec<_>>(),
-            "filters": spec.filters.iter().map(|f| json!({"name": f.name, "block": f.block, "column": f.column, "multiple": f.multiple})).collect::<Vec<_>>(),
+            "queries": spec.queries.iter().map(|q| json!({"name": q.name, "language": q.language, "text": q.text, "ran": run.ran_as.get(&q.name)})).collect::<Vec<_>>(),
         },
         "root": spec.root,
         "blocks": run.blocks,
@@ -129,7 +80,6 @@ fn run_json(path: &Path, run: &Run, have: &[u64]) -> Json {
             Err(error) => json!({"error": error}),
         }),
         "results": results,
-        "statements": statements,
         "commentsFile": comments::path_for(path),
     })
 }
@@ -168,75 +118,14 @@ fn diagnose(source: &str) -> Vec<Json> {
 
 pub fn call(method: &str, args: &Json) -> Reply {
     match method {
-        // {path, picks?, fresh?, have?} → {specError} when the spec does not read, parse or
-        // validate, otherwise {specError: null, spec: {title, timezone, queries, filters}, root, blocks,
-        // report: {shown} | {error} | null,
-        // results: {query: {id, columns: [{name, kind}], rows, truncated, graph?}},
-        // statements: {query: text as it ran}, commentsFile}.
-        // Reads the spec and runs its queries, read-only. `picks` ({filter: {column, expr,
-        // values}}) narrow the queries that read them; unless `fresh`, a query whose statement
-        // is as it last ran keeps that result. A result whose id is in `have` comes back as
-        // `{id}` alone. A spec that fails leaves what the last good run kept.
+        // {path} → {specError} when the spec does not read, parse or validate, otherwise
+        // {specError: null, spec: {title, queries: [{name, language, text, ran}]}, root, blocks, report: {shown} | {error} | null,
+        // results: {query: {id, columns: [{name, kind}], rows, truncated, graph?}}, commentsFile}.
+        // Reads the spec and runs its queries, read-only. A query's `ran` is the statement a semantic
+        // query was rewritten into for this graph, null for any other.
         "page.load" => {
-            let key = path_arg(args)?;
-            let path = PathBuf::from(&key);
-            let picks = picks_arg(args)?;
-            let fresh = arg::<Option<bool>>(args, "fresh")?.unwrap_or(false);
-            let have = arg::<Option<Vec<u64>>>(args, "have")?.unwrap_or_default();
-            // The outcomes are taken out, not held: a run takes as long as its queries do,
-            // and the window polls this page's files meanwhile.
-            let load = LOADS.fetch_add(1, Ordering::Relaxed);
-            let reuse = {
-                let mut boards = boards();
-                let board = boards.entry(key.clone()).or_default();
-                board.load = load;
-                if fresh { Outcomes::new() } else { board.outcomes.clone() }
-            };
-            let run = run::load(&path, &picks, &reuse);
-            let reply = run_json(&path, &run, &have);
-            if run.spec.is_some() {
-                if let Some(board) = boards().get_mut(&key).filter(|board| board.load == load) {
-                    board.spec = run.spec;
-                    board.outcomes = run.outcomes;
-                }
-            }
-            Ok(reply)
-        }
-        // {path, picks, block, row, toggle?} → {changed, picks}: a row of a block's table was
-        // picked (`row` indexes its query's result). Every filter on the block picks its column's
-        // value there; with `toggle`, a pick that is already the one made clears instead.
-        "page.pickRow" => {
-            let mut picks = picks_arg(args)?;
-            let block: String = arg(args, "block")?;
-            let boards = boards();
-            let board = boards.get(&path_arg(args)?).ok_or("the page has not run")?;
-            let changed = match &board.spec {
-                Some(spec) => {
-                    let result = spec
-                        .blocks
-                        .iter()
-                        .find(|p| p.name == block)
-                        .and_then(|p| board.outcomes.get(&p.query))
-                        .and_then(|(_, outcome)| outcome.as_ref().ok());
-                    let toggle = arg::<Option<bool>>(args, "toggle")?.unwrap_or(false);
-                    result.is_some_and(|ran| run::pick_row(spec, &mut picks, &block, &ran.result, arg(args, "row").unwrap_or(usize::MAX), toggle))
-                }
-                None => false,
-            };
-            Ok(json!({"changed": changed, "picks": picks_json(&picks)}))
-        }
-        // {path, picks, block, properties} → {changed, picks}: a node of a `graph` block was
-        // selected. Every filter on the block picks the node's property named by its column;
-        // the picked node selected again clears.
-        "page.pickNode" => {
-            let mut picks = picks_arg(args)?;
-            let properties: Map<String, Json> = arg(args, "properties")?;
-            let boards = boards();
-            let changed = boards
-                .get(&path_arg(args)?)
-                .and_then(|board| board.spec.as_ref())
-                .is_some_and(|spec| run::pick_node(spec, &mut picks, &arg::<String>(args, "block").unwrap_or_default(), &properties));
-            Ok(json!({"changed": changed, "picks": picks_json(&picks)}))
+            let path = PathBuf::from(path_arg(args)?);
+            Ok(run_json(&path, &run::load(&path)))
         }
 
         // {path} → {text, stamp}: the spec file as it is, for the source view. A file that

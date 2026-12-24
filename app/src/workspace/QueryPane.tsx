@@ -1,11 +1,11 @@
 /** A query tab: its editor above its results, with a split the person drags; and the toolbar of the query tab in front. */
 import { cleanup, computed, keymap, Text, View } from "nsh";
 import { Button as BaseButton, Editor, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { ListTree, Play } from "nsh-icon-lucide";
+import { ListTree, Play, Shapes } from "nsh-icon-lucide";
 import { tr } from "../i18n";
 import { opening } from "../store/app";
-import { activeTab, editorMounted, editText, explainActive, runActive, running, type QueryTab } from "../store/workspace";
-import { Icon, IconButton, Spinner, Tooltip } from "../ui";
+import { activeTab, editorMounted, editText, explainActive, runActive, running, setSemantic, type QueryTab } from "../store/workspace";
+import { Button, Icon, IconButton, Spinner, Tooltip } from "../ui";
 import { highlight } from "./highlight";
 import { ResultsPanel } from "./ResultsPanel";
 
@@ -26,7 +26,13 @@ export function QueryToolbar() {
     return tab?.kind !== "query" || tab.text().trim() === "";
   };
   const disabled = () => running() || opening() || empty();
-  const hint = () => tr(opening() ? "status_bar.opening" : running() ? "results.running" : empty() ? "workspace.empty_hint" : "workspace.selection_hint");
+  /** The Cypher tab in front: only Cypher can be read in the ontology's words. */
+  const cypher = (): QueryTab | null => {
+    const tab = activeTab();
+    return tab?.kind === "query" && tab.language === "cypher" ? tab : null;
+  };
+  const hint = () =>
+    tr(opening() ? "status_bar.opening" : running() ? "results.running" : empty() ? "workspace.empty_hint" : cypher()?.semantic() ? "workspace.semantic.hint" : "workspace.selection_hint");
   return (
     <View class="w-full flex-row items-center gap-2 border-b border-border px-3 py-2">
       <BaseButton
@@ -44,6 +50,20 @@ export function QueryToolbar() {
         <Text class="text-xs font-medium text-primary-foreground">{tr("workspace.run")}</Text>
       </BaseButton>
       <IconButton icon={ListTree} size="sm" label={tr("workspace.explain.tooltip")} shortcut={keymap.label("mod+e")} disabled={disabled()} onPress={explainActive} testID="explain-query" />
+      <If when={cypher()}>
+        {(tab) => (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={Shapes}
+            label={tr("workspace.semantic")}
+            selected={tab().semantic()}
+            tooltip={tr("workspace.semantic.tooltip")}
+            onPress={() => setSemantic(tab(), !tab().semantic())}
+            testID="query-semantic"
+          />
+        )}
+      </If>
       <View class="flex-1" />
       <Text class="text-xs text-muted-foreground" testID="query-hint">
         {hint()}

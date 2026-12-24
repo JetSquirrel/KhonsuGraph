@@ -2,9 +2,10 @@
   "format": "khonsu-ontology",
   "version": 1,
   "id": "endpoint",
-  "revision": "0.1.0",
-  "description": "What endpoint telemetry such as Sysmon records between processes, beyond what the core ontology says: one process opening another.",
+  "revision": "0.2.0",
+  "description": "What endpoint telemetry such as Sysmon records between processes, beyond what the core ontology says: one process opening another, and which host an address belongs to.",
   "relationships": [
-    { "name": "opened", "from": "Process", "to": "Entity", "description": "The process opened a handle to the entity, such as Sysmon event 10 (ProcessAccess) records: how a credential dumper reads LSASS memory. It says access was granted, not what was done with it.", "synonyms": ["opened handle", "process access", "opened process"] }
+    { "name": "opened", "from": "Process", "to": "Entity", "description": "The process opened a handle to the entity, such as Sysmon event 10 (ProcessAccess) records: how a credential dumper reads LSASS memory. It says access was granted, not what was done with it.", "synonyms": ["opened handle", "process access", "opened process"] },
+    { "name": "address_of", "from": "IPAddress", "to": "Device", "description": "The device opened a connection from the address, such as Sysmon event 3 (NetworkConnect) records. It holds for the time of the recording: addresses get reassigned.", "synonyms": ["belongs to host", "ip of"] }
   ]
 }

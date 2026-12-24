@@ -12,6 +12,7 @@ import { call } from "../native";
 import { EmptyGraphPrompt } from "../sources";
 import { readOnly, schema, toast, toastError } from "../store/app";
 import type { QueryTab } from "../store/workspace";
+import type { Meaning } from "../types";
 import { Button, Icon, IconButton, Spinner, TextField } from "../ui";
 import { fitColumnWidth, isNumericColumn, sortedRows } from "./grid";
 import { hasGraph, type QueryFailure, type RanResult, type ResultView } from "./results";
@@ -23,6 +24,12 @@ const TABLE_CLASSES = {
   cell: "px-[10px] font-mono",
   rowHeader: "text-muted-foreground font-mono",
 };
+
+/** What a query in the ontology's words was read as: each name and the labels or types it became, else the statement. */
+export function ranAs(meaning: Meaning): string {
+  const replaced = meaning.replacements.map((r) => `${r.written} → ${r.became.join(r.kind === "type" ? " | " : ", ")}`);
+  return trf("results.semantic", replaced.length > 0 ? replaced.join(" · ") : meaning.statement);
+}
 
 function copy(text: string) {
   void Clipboard.writeText(text);
@@ -207,6 +214,13 @@ export function ResultsPanel(props: { tab: QueryTab; active: boolean }): JSX.Ele
         </If>
         <If when={rows() !== null && view() !== "graph"}>
           <View class="min-h-0 flex-1">
+            <If when={rows()?.semantic}>
+              {(meaning) => (
+                <Text class="border-b border-border px-3 py-1 font-mono text-xs text-muted-foreground line-clamp-2" testID={tid("results-semantic")}>
+                  {ranAs(meaning())}
+                </Text>
+              )}
+            </If>
             <If when={rows()?.truncated}>
               <Text class="bg-warning/10 px-3 py-1 text-xs text-foreground" testID={tid("results-truncated")}>
                 {trf("results.truncated", rows()?.rows.length ?? 0)}

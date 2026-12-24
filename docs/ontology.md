@@ -157,3 +157,32 @@ An error exits 2 with kind `invalid_query` and the issues under `error.detail`;
 warnings are reported and the statement runs. The check reads patterns with a
 scanner, not a parser: it skips strings, comments and maps, and what it cannot
 read it leaves alone rather than guess.
+
+## In the window and in pages
+
+The window reads the same library (the core ontology, `ontology/` in the config
+folder and in each installed plugin), and uses it in three places:
+
+- **Sidebar.** Under Schema, a label shows the concepts it is mapped to and a
+  relationship type its relationships. A **Concepts** list holds the concepts
+  some label of the open graph holds, each opening to those labels; its sample
+  query is written in the concept's name.
+- **Query tabs.** A Cypher tab has a **Concepts** switch. With it on, the
+  statement is read as `--semantic` reads it: rewritten into this graph's labels
+  and types, checked, and run read-only. A line above the rows says what each
+  name became (`Ran as: Device → Host, Server`). A concept nothing in the graph
+  holds, and a statement that cannot match, are errors, not empty results.
+  Explain plans the rewritten statement. The switch stays with the tab.
+- **Pages.** A Cypher query of a `.page` file marked `"semantic": true` is
+  rewritten the same way each time the page runs, so one page reads graphs whose
+  sources name things differently. The page may name more ontology and mapping
+  files, in its own folder or below, as it names its report:
+
+  ```json
+  "ontology": "ontology",
+  "queries": { "hosts": { "cypher": "MATCH (p:Process)-[r:runs_on]->(d:Device) RETURN p, r, d", "semantic": true } }
+  ```
+
+  `khonsu page check` rewrites and runs it, and gives the query's `semantic`:
+  the `statement`, each replacement and the `drafts` used. A panel's back shows
+  the statement that ran.

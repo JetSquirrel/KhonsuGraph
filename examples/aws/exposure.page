@@ -17,18 +17,17 @@
       ]
     },
     "internet_rules": { "cypher": ["MATCH (c:Cidr {cidr: '0.0.0.0/0'})-[a:ALLOWS]->(g:SecurityGroup)", "RETURN count(a) AS rules"] },
-    "exposure": { "cypher": ["MATCH (c:Cidr)-[a:ALLOWS]->(g:SecurityGroup)<-[p:PROTECTED_BY]-(i:Instance)", "WHERE $group", "RETURN c, a, g, p, i"] },
+    "exposure": { "cypher": ["MATCH (c:Cidr)-[a:ALLOWS]->(g:SecurityGroup)<-[p:PROTECTED_BY]-(i:Instance)", "RETURN c, a, g, p, i"] },
     "roles": { "cypher": ["MATCH (i:Instance)-[:ASSUMES]->(r:Role)", "RETURN i.name AS instance, i.state AS state, r.name AS role", "ORDER BY instance"] },
     "lateral": { "cypher": ["MATCH (from:SecurityGroup)-[a:ALLOWS]->(to:SecurityGroup)", "RETURN from, a, to"] }
   },
-  "filters": { "group": { "on": "open_groups", "column": "group", "match": "g.name" } },
   "root": { "type": "column", "children": [
     { "type": "row", "children": [
       {
         "id": "intro",
         "type": "text",
         "title": "Internet exposure",
-        "text": "Security groups that let an address range in, the instances behind them, and the roles those instances can use. Pick a security group to narrow the graph.",
+        "text": "Security groups that let an address range in, the instances behind them, and the roles those instances can use.",
         "size": { "weight": 9 }
       },
       { "type": "card", "query": "internet_rules", "title": "Rules open to 0.0.0.0/0", "tone": "warning", "size": { "weight": 3 } }

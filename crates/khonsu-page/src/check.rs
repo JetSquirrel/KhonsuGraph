@@ -1,11 +1,10 @@
 //! `khonsu page check FILE --db GRAPH`: validate a page and run every query.
 //!
 //! As in DuckLocal: read, validate, then run each query read-only — the way
-//! opening the page runs it, with nothing picked — and compare every
+//! opening the page runs it — and compare every
 //! block's columns with the ones the query returned. One run reports every
-//! mistake it finds. A filter is also tried with a value really picked from
-//! its block's rows, so a predicate a query cannot use fails here, not on the
-//! first click.
+//! mistake it finds. A query in the ontology's words (`semantic.rs`) is
+//! rewritten for this graph first; one the graph cannot answer fails here.
 //!
 //! HawDB results carry no declared column types, so a column's type is what
 //! its values were: `number`, `text`, `boolean`, `node`, `relationship`,
@@ -14,13 +13,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use khonsu_core::semantic::Prepared;
 use khonsu_core::{Graph, Language, QueryOptions, QueryResult};
 use serde_json::{json, Map, Value as Json};
 
-use crate::filter::{self, Pick};
 use crate::model::{self, Diagnostic, Note, Spec};
 
-/// Rows a check reads per query: enough to judge types and pick a value.
+/// Rows a check reads per query: enough to judge types.
 const CHECK_ROWS: usize = 200;
 
 /// Why a check failed: `spec` for mistakes in the file (exit 2), `sql` for
@@ -85,24 +84,6 @@ pub fn columns_of(result: &QueryResult) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The text to run for `query` with `picks` in place.
-pub fn statement(spec: &Spec, query: &model::Query, picks: &HashMap<String, Pick>) -> String {
-    filter::apply(&query.text, query.language, picks, &spec.targets_of(query))
-}
-
-/// The value a filter would pick from its block's result: the first row's
-/// column, or for a graph the first node's property.
-fn sample_pick(spec: &Spec, filter: &model::Filter, results: &HashMap<String, QueryResult>) -> Option<Json> {
-    let block = spec.blocks.iter().find(|p| p.name == filter.block)?;
-    let result = results.get(&block.query)?;
-    if block.kind == "graph" {
-        let graph = result.graph.as_ref()?;
-        return graph.nodes.iter().find_map(|n| n.properties.get(&filter.column).cloned());
-    }
-    let ix = result.columns.iter().position(|c| c.eq_ignore_ascii_case(&filter.column))?;
-    result.rows.first().and_then(|row| row.get(ix).cloned())
-}
-
 /// What a page's `findings` blocks name, against the report's file.
 fn check_report(page: &Path, spec: &Spec) -> Vec<Diagnostic> {
     let Some(file) = &spec.report else { return Vec::new() };
@@ -134,18 +115,45 @@ pub fn check_source(path: &str, source: &str, graph: &mut Graph, summary: bool) 
     let mut failures = Vec::new();
     let mut results: HashMap<String, QueryResult> = HashMap::new();
     let mut columns: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    let none = HashMap::new();
+    // What the semantic queries read: the library, and the graph's own labels and types.
+    let mut prepared: HashMap<String, Prepared> = HashMap::new();
+    let meaning = if crate::semantic::used(&spec) {
+        match crate::semantic::library(Path::new(path), &spec) {
+            Ok(library) => match graph.schema() {
+                Ok(schema) => Some((library, schema)),
+                Err(error) => {
+                    failures.push(format!("{path}: the graph's schema: {}", error.message));
+                    None
+                }
+            },
+            Err(message) => {
+                diagnostics.push(Diagnostic { at: spec.ontology_at, message });
+                None
+            }
+        }
+    } else {
+        None
+    };
     for query in &spec.queries {
-        // Empty, writing or misplaced-filter queries already have their
-        // diagnostic; running them would only say it again.
-        if query.text.trim().is_empty()
-            || model::writing_keyword(query.language, &query.text).is_some()
-            || !filter::placement_problems(&query.text, query.language).is_empty()
-        {
+        // Empty or writing queries already have their diagnostic; running
+        // them would only say it again.
+        if query.text.trim().is_empty() || model::writing_keyword(query.language, &query.text).is_some() {
             continue;
         }
-        let text = statement(&spec, query, &none);
-        match graph.run_read(query.language, &text, &Map::new(), QueryOptions { max_rows: CHECK_ROWS }) {
+        let mut text = query.text.as_str();
+        if query.semantic {
+            // Without a library or a schema nothing can be said of the query; that is already said.
+            let Some((library, schema)) = &meaning else { continue };
+            match crate::semantic::statement(library, schema, query) {
+                Ok(Some(ready)) => text = &prepared.entry(query.name.clone()).or_insert(ready).statement,
+                Ok(None) => {}
+                Err(refused) => {
+                    failures.push(format!("{path}:{}: query {:?}: {refused}", query.at.line, query.name));
+                    continue;
+                }
+            }
+        }
+        match graph.run_read(query.language, text, &Map::new(), QueryOptions { max_rows: CHECK_ROWS }) {
             Ok(result) => {
                 columns.insert(query.name.clone(), columns_of(&result));
                 results.insert(query.name.clone(), result);
@@ -173,40 +181,6 @@ pub fn check_source(path: &str, source: &str, graph: &mut Graph, summary: bool) 
         }
     }
 
-    // Each filter, really picked: the value from its block's rows, in every
-    // other query that reads it.
-    for filter in &spec.filters {
-        let Some(value) = sample_pick(&spec, filter, &results) else {
-            continue;
-        };
-        // A filter that takes several values is checked with a list, the
-        // statement a second click makes.
-        let values = if filter.multiple { vec![value.clone(), value] } else { vec![value] };
-        let pick = Pick {
-            column: filter.column.clone(),
-            expr: filter.match_expr.clone(),
-            values,
-        };
-        let picking_query = spec.blocks.iter().find(|p| p.name == filter.block).map(|p| p.query.clone());
-        for query in spec.queries.iter().filter(|q| spec.filters_of(q).iter().any(|f| f.name == filter.name)) {
-            if Some(&query.name) == picking_query.as_ref() || !results.contains_key(&query.name) {
-                continue;
-            }
-            let picks = HashMap::from([(filter.name.clone(), pick.clone())]);
-            let text = statement(&spec, query, &picks);
-            if let Err(error) = graph.run_read(query.language, &text, &Map::new(), QueryOptions { max_rows: 1 }) {
-                failures.push(format!(
-                    "{path}:{}: query {:?} with filter {:?} picked ({}): {}",
-                    query.at.line,
-                    query.name,
-                    filter.name,
-                    pick.predicate(query.language),
-                    error.message
-                ));
-            }
-        }
-    }
-
     let names = |query: &str| columns.get(query).map(|found| found.iter().map(|(name, _)| name.clone()).collect());
     diagnostics.extend(model::check_columns(&spec, &names));
 
@@ -226,20 +200,19 @@ pub fn check_source(path: &str, source: &str, graph: &mut Graph, summary: bool) 
         });
     }
 
-    // Passing is not the same as showing something: a pattern or a filter
-    // that matches nothing returns no rows and no error.
+    // Passing is not the same as showing something: a pattern that matches
+    // nothing returns no rows and no error.
     let warnings: Vec<String> = spec
         .queries
         .iter()
         .filter(|q| results.get(&q.name).is_some_and(|r| r.row_count == 0))
-        .map(|q| format!("{path}:{}: query {:?} returns no rows with nothing picked; its blocks will be empty", q.at.line, q.name))
+        .map(|q| format!("{path}:{}: query {:?} returns no rows; its blocks will be empty", q.at.line, q.name))
         .collect();
     if summary {
         return Ok(json!({
             "file": path,
             "ok": true,
             "queries": spec.queries.len(),
-            "filters": spec.filters.len(),
             "blocks": spec.blocks.len(),
             "warnings": warnings,
         }));
@@ -254,6 +227,9 @@ pub fn check_source(path: &str, source: &str, graph: &mut Graph, summary: bool) 
                 "language": match q.language { Language::Cypher => "cypher", Language::Sql => "sql" },
                 "line": q.at.line,
             });
+            if let Some(ready) = prepared.get(&q.name) {
+                entry["semantic"] = json!({"statement": ready.statement, "replacements": ready.replacements, "drafts": ready.drafts});
+            }
             if let Some(result) = results.get(&q.name) {
                 entry["rows"] = json!(result.row_count);
                 entry["elapsed_ms"] = json!(result.elapsed_ms);
@@ -268,17 +244,6 @@ pub fn check_source(path: &str, source: &str, graph: &mut Graph, summary: bool) 
             }
             entry
         }).collect::<Vec<_>>(),
-        "filters": spec.filters.iter().map(|f| json!({
-            "name": f.name,
-            "block": f.block,
-            "column": f.column,
-            "match": f.match_expr,
-            "queries": spec.queries.iter()
-                .filter(|q| spec.filters_of(q).iter().any(|used| used.name == f.name))
-                .map(|q| q.name.clone())
-                .collect::<Vec<_>>(),
-            "line": f.at.line,
-        })).collect::<Vec<_>>(),
         "report": spec.report,
         "blocks": spec.blocks.iter().map(|p| {
             // Only what was written: a block's type has few of these.

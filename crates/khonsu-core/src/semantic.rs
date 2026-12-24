@@ -664,6 +664,67 @@ pub fn validate(schema: &GraphSchema, text: &str) -> Vec<Issue> {
     issues.into_iter().collect()
 }
 
+/// A statement ready to run: in the graph's labels and types, and known to
+/// be something the graph can match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prepared {
+    /// The statement to run.
+    pub statement: String,
+    pub replacements: Vec<Replacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Kept>,
+    /// Draft mappings and definitions the answer rests on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<String>,
+    /// What to know about the statement; none of these stops it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+}
+
+/// Why a statement in the ontology's words was not run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// Concepts or relationships no label or type in the graph holds.
+    Missing(Vec<String>),
+    /// The rewritten statement cannot match the graph.
+    Invalid { statement: String, issues: Vec<Issue> },
+}
+
+impl Refused {
+    /// `not_investigable` or `invalid_query`, as the command line names them.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Missing(_) => "not_investigable",
+            Self::Invalid { .. } => "invalid_query",
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(missing) => write!(f, "the graph holds nothing of {}", missing.join(", ")),
+            Self::Invalid { issues, .. } => {
+                let first = issues.iter().find(|issue| issue.severity == "error").map(|issue| issue.message.as_str()).unwrap_or_default();
+                write!(f, "the statement cannot match this graph: {first}")
+            }
+        }
+    }
+}
+
+/// `text` rewritten ([`rewrite`]) and checked ([`validate`]): what
+/// `khonsu query --semantic`, a query tab in concepts mode and a page's
+/// semantic query all run. An empty answer from the result is then "nothing
+/// found", never "nothing here is called that".
+pub fn prepare(library: &Library, schema: &GraphSchema, text: &str) -> Result<Prepared, Refused> {
+    let rewritten = rewrite(library, schema, text).map_err(|unanswerable| Refused::Missing(unanswerable.missing))?;
+    let issues = validate(schema, &rewritten.text);
+    if issues.iter().any(|issue| issue.severity == "error") {
+        return Err(Refused::Invalid { statement: rewritten.text, issues });
+    }
+    Ok(Prepared { statement: rewritten.text, replacements: rewritten.replacements, kept: rewritten.kept, drafts: rewritten.drafts, issues })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,6 +768,21 @@ mod tests {
         assert!(!rewritten.drafts.contains(&"concept:Device".to_string()), "{:?}", rewritten.drafts);
         assert!(rewritten.drafts.contains(&"mapping:label:Host".to_string()), "{:?}", rewritten.drafts);
         assert!(rewritten.drafts.contains(&"mapping:type:RAN_ON".to_string()), "{:?}", rewritten.drafts);
+    }
+
+    #[test]
+    fn a_prepared_statement_is_rewritten_and_checked_or_says_why_not() {
+        let prepared = prepare(&library(), &schema(), "MATCH (p:Process)-[:runs_on]->(d:Device) RETURN d").unwrap();
+        assert_eq!(prepared.statement, "MATCH (p:Process)-[:EXEC_ON|RAN_ON]->(d:Host:Server) RETURN d");
+        assert_eq!(prepared.replacements.len(), 3);
+        // A concept nothing in the graph holds is not an empty answer.
+        let missing = prepare(&library(), &schema(), "MATCH (l:Location) RETURN l").unwrap_err();
+        assert_eq!(missing, Refused::Missing(vec!["Location".into()]));
+        assert_eq!((missing.kind(), missing.to_string()), ("not_investigable", "the graph holds nothing of Location".into()));
+        // Neither is a label that is no concept and no label.
+        let invalid = prepare(&library(), &schema(), "MATCH (d:Device)-[:RAN_ON]->(x:Nope) RETURN x").unwrap_err();
+        assert_eq!(invalid.kind(), "invalid_query");
+        assert!(invalid.to_string().contains("Nope"), "{invalid}");
     }
 
     #[test]

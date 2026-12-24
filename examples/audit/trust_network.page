@@ -24,10 +24,10 @@
         "LIMIT 60"
       ]
     },
-    "warned_by": { "cypher": ["MATCH (x:Account)-[r:DISTRUSTS]->(a:Account)", "WHERE $account", "RETURN x, r, a", "LIMIT 200"] },
-    "trusted": { "cypher": ["MATCH (a:Account)-[r:TRUSTS]->(y:Account)", "WHERE $account", "RETURN a, r, y", "LIMIT 200"] },
+    "warned_by": { "cypher": ["MATCH (x:Account)-[r:DISTRUSTS]->(a:Account)", "RETURN x, r, a", "LIMIT 200"] },
+    "trusted": { "cypher": ["MATCH (a:Account)-[r:TRUSTS]->(y:Account)", "RETURN a, r, y", "LIMIT 200"] },
     "monthly": { "cypher": ["MATCH (a:Account)-[r:DISTRUSTS]->(b:Account)", "RETURN left(r.at, 7) AS month, count(r) AS warnings", "ORDER BY month"] },
-    "ring": { "cypher": ["MATCH (a:Account)-[r:TRUSTS]->(b:Account)", "WHERE $member AND a.flagged = true AND b.flagged = true", "RETURN a, r, b"] },
+    "ring": { "cypher": ["MATCH (a:Account)-[r:TRUSTS]->(b:Account)", "WHERE a.flagged = true AND b.flagged = true", "RETURN a, r, b"] },
     "ring_members": {
       "cypher": [
         "MATCH (a:Account)-[r:TRUSTS]->(b:Account)",
@@ -37,17 +37,13 @@
       ]
     }
   },
-  "filters": {
-    "account": { "on": "flagged", "column": "account", "match": "a.name" },
-    "member": { "on": "ring_members", "column": "member", "match": "a.name" }
-  },
   "root": { "type": "column", "children": [
     {
       "id": "intro",
       "type": "text",
       "title": "Trust network",
       "text": [
-        "Pick a flagged account to see who warned about it and whom it trusted:",
+        "Flagged accounts, who warned about accounts and whom accounts trusted:",
         "accounts that trust each other around a flagged one are where collusion shows."
       ]
     },
@@ -58,8 +54,8 @@
     ] },
     { "type": "row", "children": [
       { "type": "table", "query": "flagged", "title": "Flagged accounts" },
-      { "type": "graph", "query": "warned_by", "title": "Who warned about it", "caption": "name" },
-      { "type": "graph", "query": "trusted", "title": "Whom it trusted", "caption": "name" }
+      { "type": "graph", "query": "warned_by", "title": "Who warned about whom", "caption": "name" },
+      { "type": "graph", "query": "trusted", "title": "Who trusted whom", "caption": "name" }
     ] },
     { "type": "table", "query": "monthly", "title": "Negative ratings per month" },
     {
@@ -68,8 +64,7 @@
       "title": "Flagged accounts vouching for each other",
       "text": [
         "Trust given by one flagged account to another. A tight cluster of",
-        "mutual 10s among accounts others warn about is the collusion pattern.",
-        "Pick a member on the left to see only the trust it gave."
+        "mutual 10s among accounts others warn about is the collusion pattern."
       ]
     },
     { "type": "row", "children": [

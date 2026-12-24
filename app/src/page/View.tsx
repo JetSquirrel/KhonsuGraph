@@ -1,17 +1,17 @@
 /**
- * A page's body: what is said above the blocks (a conflict, a stale run, the time zone, the picks),
+ * A page's body: what is said above the blocks (a conflict, a stale run),
  * then the blocks as the page lays them out, the one block blown up, the source, or why there is nothing to draw.
  */
 import { computed, Overlay, Scroll, signal, Text, View, type JSX } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab, Tabs } from "nsh/base";
-import { ChartNoAxesColumn, CircleX, X } from "nsh-icon-lucide";
+import { ResizablePanel, ResizablePanelGroup, Tab, Tabs } from "nsh/base";
+import { ChartNoAxesColumn, CircleX } from "nsh-icon-lucide";
 import { page, panel } from "../canvas/palette";
-import { tr, trf } from "../i18n";
-import { Button, Icon, Spinner, Tooltip } from "../ui";
+import { tr } from "../i18n";
+import { Icon, Spinner } from "../ui";
 import { CARD_PADDING, CARD_VALUE_MAX, cardValueSize, PAGE_GAP, PANEL_RADIUS, solve, TABS_HEIGHT, type Box } from "./layout";
 import { BlockPanel } from "./Panel";
 import { SourceView } from "./Source";
-import { pickText, type PageStore, type Block } from "./store";
+import type { PageStore, Block } from "./store";
 
 /** The title bar's height: a blown-up block covers the window below it, so the window's buttons stay. */
 const TITLE_BAR_HEIGHT = 40;
@@ -23,10 +23,6 @@ export function PageBody(props: { store: PageStore; active: boolean }): JSX.Elem
     <View class="flex-1 min-h-0" style={{ backgroundColor: page() }} testID={props.active ? "page" : undefined}>
       <ConflictWarning store={store} />
       <StaleWarning store={store} />
-      <If when={!store.showingSource()}>
-        <Zone store={store} />
-        <Picks store={store} />
-      </If>
       {/* The source view stands on its own, spec error or not: the text of a broken spec is exactly
           what one opens the source to fix. */}
       <If when={!store.showingSource()} else={<SourceView store={store} active={props.active} />}>
@@ -232,19 +228,6 @@ function Loading() {
   );
 }
 
-/** The zone the page's times are shown in, when its spec sets one. */
-function Zone(props: { store: PageStore }) {
-  return (
-    <If when={props.store.spec()?.timezone}>
-      {(zone) => (
-        <Text class="border-b border-border px-3 py-1 text-xs text-muted-foreground" testID="page-zone">
-          {trf("page.timezone", zone())}
-        </Text>
-      )}
-    </If>
-  );
-}
-
 function Banner(props: { title: string; detail: string; tint: string; testID: string }) {
   return (
     <View class={`gap-1 border-b border-border px-3 py-2 ${props.tint}`} testID={props.testID}>
@@ -269,36 +252,6 @@ function ConflictWarning(props: { store: PageStore }) {
   return (
     <If when={props.store.conflict()}>
       <Banner title={tr("page.conflict")} detail={tr("page.conflict.hint")} tint="bg-warning/10" testID="page-conflict" />
-    </If>
-  );
-}
-
-/** The picks in force, as chips above the blocks: each says what it narrows to and clears on a press. */
-function Picks(props: { store: PageStore }) {
-  const store = props.store;
-  const chips = () => (store.spec()?.filters ?? []).flatMap((filter) => (store.picks()[filter.name] ? [{ filter, pick: store.picks()[filter.name] }] : []));
-  return (
-    <If when={chips().length > 0}>
-      <View class="flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-1.5" testID="page-picks">
-        <Text class="text-xs text-muted-foreground">{tr("page.filter.label")}</Text>
-        <Each of={chips()} key={(chip) => chip.filter.name}>
-          {(chip) => (
-            <BaseButton
-              onPress={() => store.clearPicks(chip().filter.name)}
-              tooltip={<Tooltip text={tr("page.filter.clear")} />}
-              accessibilityLabel={`${chip().filter.column} = ${pickText(chip().pick)}`}
-              testID={`page-pick-${chip().filter.name}`}
-              class="h-6 flex-row items-center gap-1 rounded-md border border-border bg-background px-1.5 hover:bg-accent"
-            >
-              <Icon name={X} size={12} />
-              <Text class="text-xs font-medium text-foreground">{`${chip().filter.column} = ${pickText(chip().pick)}`}</Text>
-            </BaseButton>
-          )}
-        </Each>
-        <If when={chips().length > 1}>
-          <Button size="sm" variant="ghost" label={tr("page.filter.clear_all")} onPress={() => store.clearPicks()} testID="page-picks-clear" />
-        </If>
-      </View>
     </If>
   );
 }

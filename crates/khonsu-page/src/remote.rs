@@ -31,8 +31,6 @@ use khonsu_core::Language;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
-use crate::presence::Update;
-
 const DIR: &str = "windows";
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
 /// How long either side waits for the other's handshake line.
@@ -48,7 +46,6 @@ const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Message {
-    Presence(Update),
     Open(OpenRequest),
     State(StateRequest),
     /// Run a query on the window's open graph: HawDB leases a graph to one
@@ -265,21 +262,6 @@ fn send(stream: &mut TcpStream, token: &str, message: &Message) -> std::io::Resu
     stream.flush()
 }
 
-/// Fire and forget, to every window; true when one took it.
-pub fn notify(message: &Message) -> bool {
-    notify_in(&registry(), message)
-}
-
-fn notify_in(dir: &Path, message: &Message) -> bool {
-    let mut taken = false;
-    for window in live_windows(dir) {
-        if let Some(mut reader) = open(&window) {
-            taken |= send(reader.get_mut(), &window.token, message).is_ok();
-        }
-    }
-    taken
-}
-
 /// Send and wait for a window's answer. `None` when no window is running.
 /// With several windows the newest is asked first; one that answers that it
 /// has no graph open, or another graph, passes the question on to the next.
@@ -458,7 +440,6 @@ mod tests {
         assert!(request_in(dir.path(), &state()).is_none(), "no window");
         let guard = serve_in(dir.path(), |message| json!({"got": matches!(message, Message::State(_))})).unwrap();
         assert_eq!(request_in(dir.path(), &state()), Some(Ok(json!({"got": true}))));
-        assert!(notify_in(dir.path(), &state()));
         drop(guard);
         assert!(request_in(dir.path(), &state()).is_none());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing is left behind");
@@ -533,7 +514,6 @@ mod tests {
         let stale = register(dir.path(), "999-stale", port);
         let query = Message::Query(QueryRequest { graph: "g".into(), language: Language::Cypher, text: "MATCH (secret) RETURN secret".into(), max_rows: 1, write: false, params: Default::default() });
         assert!(request_in(dir.path(), &query).is_none(), "no live window");
-        assert!(!notify_in(dir.path(), &query));
         assert!(!stale.exists() && !lock_beside(&stale).exists(), "the stale registration is gone");
         assert_eq!(connections.load(Ordering::SeqCst), 0, "nothing connected to its port");
         assert!(heard.lock().unwrap().is_empty());

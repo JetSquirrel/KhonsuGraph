@@ -173,6 +173,9 @@ async function security() {
   const otrf = path.join(rawDir, "otrf");
   const files = fs.existsSync(otrf) ? fs.readdirSync(otrf).filter((f) => f.endsWith(".json")) : [];
   const technique = (id) => byExt.get(id);
+  // Loopback and link-local addresses mean another host on each host, so they
+  // say nothing about whose they are. Sysmon writes IPv6 out in full.
+  const namesOneHost = (ip) => ip && !/^(127\.|169\.254\.|0\.0\.0\.0$|::1?$|(0:){7}[01]$|fe[89ab][0-9a-f]:)/i.test(ip);
   const rules = [
     // [technique, test on a process-create event]
     ["T1059.001", (e) => /powershell/i.test(e.Image || "")],
@@ -227,6 +230,15 @@ async function security() {
         const ip = `ip:${e.DestinationIp}`;
         nodes.add({ id: ip, label: "IP", name: e.DestinationIp, hostname: e.DestinationHostname || undefined });
         if (id) edges.add({ id: `net:${e.ProcessGuid}:${e.DestinationIp}:${e.DestinationPort}`, source: id, target: ip, type: "CONNECTED_TO", port: e.DestinationPort, protocol: e.Protocol }) || null;
+        // The source of a connection the host opened is its own address, which
+        // leads from what another host connected to on to the host behind it.
+        // Not the destination of one it took: a DNS server's replies are
+        // recorded that way, with the client as their destination.
+        const own = e.SourceIp;
+        if (String(e.Initiated).toLowerCase() === "true" && namesOneHost(own)) {
+          nodes.add({ id: `ip:${own}`, label: "IP", name: own });
+          edges.add({ id: `addr:${own}:${e.Hostname}`, source: `ip:${own}`, target: host, type: "ADDRESS_OF" });
+        }
       } else if (e.EventID === 10 && /lsass\.exe$/i.test(e.TargetImage || "")) {
         const source = proc(e.SourceProcessGUID, e.SourceImage);
         const target = proc(e.TargetProcessGUID, e.TargetImage);

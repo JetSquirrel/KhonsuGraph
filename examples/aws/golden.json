@@ -975,25 +975,14 @@
         }
       }
     ],
-    "filters": [
-      {
-        "name": "group",
-        "block": "open_groups",
-        "column": "group",
-        "match": "g.name",
-        "queries": [
-          "exposure"
-        ]
-      }
-    ],
     "report": null,
     "blocks": [
       {
         "id": "intro",
         "type": "text",
         "lines": [
-          27,
-          33
+          26,
+          32
         ],
         "title": "Internet exposure"
       },
@@ -1001,8 +990,8 @@
         "id": "internet_rules",
         "type": "card",
         "lines": [
-          34,
-          34
+          33,
+          33
         ],
         "title": "Rules open to 0.0.0.0/0",
         "tone": "warning",
@@ -1012,8 +1001,8 @@
         "id": "open_groups",
         "type": "table",
         "lines": [
-          37,
-          37
+          36,
+          36
         ],
         "query": "open_groups"
       },
@@ -1021,8 +1010,8 @@
         "id": "exposure",
         "type": "graph",
         "lines": [
-          38,
-          38
+          37,
+          37
         ],
         "caption": "name",
         "query": "exposure"
@@ -1031,8 +1020,8 @@
         "id": "roles",
         "type": "table",
         "lines": [
-          41,
-          41
+          40,
+          40
         ],
         "query": "roles"
       },
@@ -1040,8 +1029,8 @@
         "id": "lateral",
         "type": "graph",
         "lines": [
-          42,
-          42
+          41,
+          41
         ],
         "caption": "name",
         "query": "lateral"

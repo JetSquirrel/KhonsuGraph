@@ -1,8 +1,8 @@
 //! The window's side of the line to `khonsu` commands (see
 //! `khonsu_page::remote`). Queries and checks run here, on the listener's
 //! thread, against the window's own graph — HawDB leases a graph to one
-//! process, so while the window has it this is the only way in. Presence,
-//! open and state touch the views: each goes to the window as a
+//! process, so while the window has it this is the only way in. Open
+//! and state touch the views: each goes to the window as a
 //! `shell.remote` event, `{id, message}`, and the listener waits for the
 //! window to answer it (`shell.answer`). A sync runs here too, and tells the
 //! window when it starts and ends (`sources.syncStarted`, `sources.syncEnded`).
@@ -157,10 +157,6 @@ pub(crate) fn handle(message: Message) -> Value {
         }
         // The views answer these; the listener waits for them.
         other => {
-            // A page shows who is working on it: its tab hears of each change.
-            if let Message::Presence(update) = &other {
-                events::push("page.presence", serde_json::to_value(update).unwrap_or(Value::Null));
-            }
             let (tx, rx) = channel();
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             PENDING.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(HashMap::new).insert(id, tx);

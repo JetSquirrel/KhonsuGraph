@@ -6,10 +6,9 @@
 //!   "format": "khonsu-page", "version": 1,
 //!   "title": "Blast radius",
 //!   "queries": { "services": { "cypher": "MATCH (s:Service) RETURN s.name AS service" } },
-//!   "filters": { "service": { "on": "services", "column": "service", "match": "s.name" } },
 //!   "root": { "type": "row", "children": [
 //!     { "type": "table", "query": "services", "size": { "px": 320 } },
-//!     { "type": "text", "text": ["Pick a service", "to see what it calls."] }
+//!     { "type": "text", "text": ["Every service", "the graph holds."] }
 //!   ] }
 //! }
 //! ```
@@ -22,8 +21,9 @@
 //! * a `query` holds one statement, `cypher` or `sql`, that only reads. Text of
 //!   any kind may be a list of lines.
 //! * JSON has no comments: a page and a query say what they are for in `about`.
-//! * a `filter` picks a value on a `table`'s row or a `graph`'s node, for the
-//!   queries that read `$name` (see `filter.rs`).
+//! * a Cypher query marked `"semantic": true` names concepts and relationships
+//!   of the ontology in place of labels and types (see `semantic.rs`);
+//!   `ontology` names more ontology and mapping files, beside the page.
 //! * `findings` shows an investigation report, the file `report` names beside
 //!   the page.
 //!
@@ -60,9 +60,6 @@ pub const HIGHLIGHTS: &[&str] = &["neighbors", "none"];
 
 /// What a `card`'s `tone` may say: the series accent, or a status.
 pub const TONES: &[&str] = &["accent", "good", "warning", "critical"];
-
-/// The blocks a filter can pick a value on: a table by its row, a graph by its node.
-pub const FILTER_BLOCKS: &[&str] = &["table", "graph"];
 
 /// Words that make a statement write. This is a diagnostic, not a guard:
 /// page queries run in a read transaction (`Graph::run_read`), where
@@ -127,16 +124,17 @@ pub fn writing_keyword(language: Language, text: &str) -> Option<String> {
 #[derive(Debug, Clone, Default)]
 pub struct Spec {
     pub title: Option<String>,
-    /// The zone times are shown in, as written and known to parse.
-    pub timezone: Option<String>,
     /// The investigation report `findings` blocks show, as written: a path
     /// from the page's own folder.
     pub report: Option<String>,
     pub report_at: At,
+    /// Ontology and mapping files or folders its semantic queries also read,
+    /// as written: paths from the page's own folder.
+    pub ontology: Vec<String>,
+    pub ontology_at: At,
     pub queries: Vec<Query>,
     /// Every block, in the order the page reads.
     pub blocks: Vec<Block>,
-    pub filters: Vec<Filter>,
     pub root: Option<Layout>,
 }
 
@@ -147,6 +145,9 @@ pub struct Query {
     /// while the page has diagnostics.
     pub text: String,
     pub language: Language,
+    /// The text names the ontology's concepts and relationships: it is
+    /// rewritten into the graph's labels and types before it runs.
+    pub semantic: bool,
     pub at: At,
 }
 
@@ -220,47 +221,6 @@ pub struct Block {
 pub enum Note {
     Text(String),
     Column(String),
-}
-
-/// A value a click on one block picks, for the queries that read `$name`.
-#[derive(Debug, Clone)]
-pub struct Filter {
-    pub name: String,
-    /// The block the value is picked on.
-    pub block: String,
-    /// The table's column or the graph's node property picked and compared.
-    pub column: String,
-    /// The Cypher expression a Cypher query compares the pick with, such as
-    /// `h.name`. SQL queries compare `column` itself.
-    pub match_expr: Option<String>,
-    /// Each click adds its value to the pick or takes it out, and a query
-    /// reads any of them: `$name` is `IN [...]`.
-    pub multiple: bool,
-    pub at: At,
-}
-
-impl Spec {
-    /// The column each filter `query` reads compares, for its `$name` to
-    /// stand for a predicate whether or not anything is picked.
-    pub fn targets_of(&self, query: &Query) -> std::collections::HashMap<String, super::filter::Target> {
-        self.filters_of(query)
-            .into_iter()
-            .map(|f| (f.name.clone(), super::filter::Target { column: f.column.clone() }))
-            .collect()
-    }
-
-    /// The filters a query reads, in the order its text names them.
-    pub fn filters_of(&self, query: &Query) -> Vec<&Filter> {
-        let mut used: Vec<&Filter> = Vec::new();
-        for placeholder in super::filter::placeholders_in(&query.text, query.language) {
-            if let Some(filter) = self.filters.iter().find(|f| f.name == placeholder.name) {
-                if !used.iter().any(|f| f.name == filter.name) {
-                    used.push(filter);
-                }
-            }
-        }
-        used
-    }
 }
 
 /// One thing wrong with the file, and where. Checking collects rather than
@@ -413,18 +373,16 @@ impl Reader {
                 "about" => {
                     self.lines(member);
                 }
-                "timezone" => {
-                    if let Some(zone) = self.string(member) {
-                        if crate::zone::Zone::parse(&zone).is_some() {
-                            self.spec.timezone = Some(zone);
-                        } else {
-                            self.say(member.value.at, format!("Unknown timezone {zone:?}: an IANA name (\"Asia/Hong_Kong\"), \"UTC\", \"local\" or an offset (\"+08:00\")"));
-                        }
-                    }
-                }
                 "report" => {
                     self.spec.report = self.string(member);
                     self.spec.report_at = member.value.at;
+                }
+                "ontology" => {
+                    self.spec.ontology_at = member.value.at;
+                    self.spec.ontology = match &member.value.value {
+                        Value::List(_) => self.strings(member).unwrap_or_default(),
+                        _ => self.string(member).into_iter().collect(),
+                    };
                 }
                 "queries" => {
                     for query in self.object(&member.value, "queries") {
@@ -432,14 +390,8 @@ impl Reader {
                         self.spec.queries.push(query);
                     }
                 }
-                "filters" => {
-                    for filter in self.object(&member.value, "filters") {
-                        let filter = self.filter(filter);
-                        self.spec.filters.push(filter);
-                    }
-                }
                 "root" => root = Some(&member.value),
-                other => self.say(member.at, format!("Unknown key {other:?}; a page holds format, version, title, about, timezone, report, queries, filters and root")),
+                other => self.say(member.at, format!("Unknown key {other:?}; a page holds format, version, title, about, report, ontology, queries and root")),
             }
         }
         match root {
@@ -451,6 +403,7 @@ impl Reader {
 
     fn query(&mut self, member: &Member) -> Query {
         let mut statement = None;
+        let mut semantic = None;
         let what = format!("query {:?}", member.key);
         let before = self.diagnostics.len();
         for part in self.object(&member.value, &what) {
@@ -461,8 +414,15 @@ impl Reader {
                     self.lines(part);
                     continue;
                 }
+                "semantic" => {
+                    match part.value.value {
+                        Value::Bool(value) => semantic = value.then_some(part.at),
+                        _ => self.say(part.value.at, "semantic is true or false"),
+                    }
+                    continue;
+                }
                 other => {
-                    self.say(part.at, format!("A query holds cypher or sql, and about; unknown key {other:?}"));
+                    self.say(part.at, format!("A query holds cypher or sql, about and semantic; unknown key {other:?}"));
                     continue;
                 }
             };
@@ -482,38 +442,10 @@ impl Reader {
         // A flawed query still joins the page, with no text, so its mistake
         // does not come back from every block that shows it.
         let (language, text) = statement.unwrap_or((Language::Cypher, String::new()));
-        Query { name: member.key.clone(), text, language, at: member.at }
-    }
-
-    fn filter(&mut self, member: &Member) -> Filter {
-        let name = &member.key;
-        // `$name` ends at the first character that is not a letter, digit or
-        // underscore, so the name must be made of nothing else.
-        let mut chars = name.chars();
-        let identifier = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !identifier {
-            self.say(member.at, format!("filter {name:?}: a query reads a filter as $name, so its name is letters, digits and _, not starting with a digit"));
+        if let Some(at) = semantic.filter(|_| language == Language::Sql) {
+            self.say(at, format!("{what} is SQL; only a Cypher query can be semantic"));
         }
-        let mut filter = Filter { name: name.clone(), block: String::new(), column: String::new(), match_expr: None, multiple: false, at: member.at };
-        let parts = self.object(&member.value, &format!("filter {name:?}"));
-        for part in parts {
-            match part.key.as_str() {
-                "on" => filter.block = self.string(part).unwrap_or_default(),
-                "column" => filter.column = self.string(part).unwrap_or_default(),
-                "match" => filter.match_expr = self.string(part).map(|text| text.trim().to_string()),
-                "multiple" => match part.value.value {
-                    Value::Bool(value) => filter.multiple = value,
-                    _ => self.say(part.value.at, "multiple is true or false"),
-                },
-                other => self.say(part.at, format!("A filter holds on, column, match and multiple; unknown key {other:?}")),
-            }
-        }
-        for (key, what) in [("on", "the id of the table or graph a value is picked on"), ("column", "the table's column, or the graph's node property, a click gives")] {
-            if !parts.iter().any(|p| p.key == key) {
-                self.say(member.at, format!("filter {name:?} needs {key}: {what}"));
-            }
-        }
-        filter
+        Query { name: member.key.clone(), text, language, semantic: semantic.is_some(), at: member.at }
     }
 
     fn size(&mut self, member: &Member) -> Option<Size> {
@@ -691,31 +623,6 @@ impl Reader {
                 found.push((block.at, "A findings block shows an investigation report: name its file in the page's report".into()));
             }
         }
-        for filter in self.spec.filters.iter().filter(|f| !f.block.is_empty()) {
-            match self.spec.blocks.iter().find(|b| b.name == filter.block) {
-                None => found.push((filter.at, format!("filter {:?} picks on {:?}, but no block has that id", filter.name, filter.block))),
-                Some(block) if !FILTER_BLOCKS.contains(&block.kind.as_str()) => found.push((
-                    filter.at,
-                    format!("filter {:?} picks on {:?}, a {}; a value is picked on a {}", filter.name, block.name, block.kind, FILTER_BLOCKS.join(" or a ")),
-                )),
-                Some(_) => {}
-            }
-        }
-        for query in &self.spec.queries {
-            for problem in super::filter::placement_problems(&query.text, query.language) {
-                found.push((query.at, format!("query {:?}: {problem}", query.name)));
-            }
-            for placeholder in super::filter::placeholders_in(&query.text, query.language) {
-                match self.spec.filters.iter().find(|f| f.name == placeholder.name) {
-                    None => found.push((query.at, format!("query {:?} reads ${}, but the page has no filter of that name", query.name, placeholder.name))),
-                    Some(filter) if query.language == Language::Cypher && filter.match_expr.is_none() => found.push((
-                        query.at,
-                        format!("Cypher query {:?} reads ${}: give the filter the expression to compare, \"match\": \"n.{}\"", query.name, filter.name, filter.column),
-                    )),
-                    Some(_) => {}
-                }
-            }
-        }
         for (at, message) in found {
             self.say(at, message);
         }
@@ -730,7 +637,7 @@ pub fn is_graph_color(color: &str) -> bool {
 /// A query's result columns, by the query's name; `None` when it did not run.
 pub type ColumnLookup<'a> = dyn Fn(&str) -> Option<Vec<String>> + 'a;
 
-/// The columns blocks and filters name, against what their queries return:
+/// The columns blocks name, against what their queries return:
 /// the half of checking that needs a graph.
 pub fn check_columns(spec: &Spec, columns: &ColumnLookup) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
@@ -740,12 +647,6 @@ pub fn check_columns(spec: &Spec, columns: &ColumnLookup) -> Vec<Diagnostic> {
             diagnostics.push(Diagnostic { at, message: format!("{who} names column {column:?}, which query {query:?} does not return; it returns: {}", available.join(", ")) });
         }
     };
-    for filter in &spec.filters {
-        // A graph's filter picks a node property, not a result column.
-        if let Some(block) = spec.blocks.iter().find(|b| b.name == filter.block && b.kind == "table") {
-            want(filter.at, format!("filter {:?}", filter.name), &block.query, &filter.column);
-        }
-    }
     for block in spec.blocks.iter().filter(|b| b.kind == "card") {
         let who = format!("card {:?}", block.name);
         if let Some(value) = &block.value {
@@ -782,9 +683,8 @@ mod tests {
     #[test]
     fn a_page_is_a_tree_of_blocks() {
         let spec = read(&page(
-            r##""title": "T", "about": ["for", "you"], "timezone": "UTC",
-            "queries": {"q": {"cypher": ["MATCH (n)", "WHERE $f", "RETURN n"]}, "s": {"sql": "SELECT 1 AS one", "about": "one"}},
-            "filters": {"f": {"on": "list", "column": "one", "match": "n.one", "multiple": true}},
+            r##""title": "T", "about": ["for", "you"],
+            "queries": {"q": {"cypher": ["MATCH (n)", "RETURN n"]}, "s": {"sql": "SELECT 1 AS one", "about": "one"}},
             "root": {"type": "column", "children": [
               {"type": "text", "title": "Hi"},
               {"type": "row", "size": {"px": 300}, "children": [
@@ -798,11 +698,10 @@ mod tests {
             ]}"##,
         ))
         .unwrap();
-        assert_eq!(spec.queries[0].text, "MATCH (n)\nWHERE $f\nRETURN n");
+        assert_eq!(spec.queries[0].text, "MATCH (n)\nRETURN n");
         assert_eq!(spec.blocks.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["text", "list", "q", "s", "steps"], "an id, else the query, else the type");
         assert_eq!(spec.blocks[2].colors, [("a".to_string(), "good".to_string()), ("b".into(), "#d03b3b".into())]);
         assert_eq!(spec.blocks[3].note, Some(Note::Column("one".into())));
-        assert!(spec.filters[0].multiple);
         let root = serde_json::to_value(spec.root.unwrap()).unwrap();
         assert_eq!(root["children"][1]["size"], serde_json::json!({"px": 300.0}));
         assert_eq!(root["children"][1]["children"][0], serde_json::json!({"kind": "block", "key": "0.1.0", "block": "list", "size": {"weight": 2.0}}));
@@ -840,27 +739,30 @@ mod tests {
         one(r#""root": {"type": "findings"}"#, "report");
         one(r#""root": {"title": "x"}"#, "needs a type");
         one(r#""root": {"type": "text", "title": "x", "size": 3}"#, "size is");
-        one(r#""timezone": "Mars", "root": {"type": "text", "title": "x"}"#, "Unknown timezone");
+        one(r#""filters": {}, "root": {"type": "text", "title": "x"}"#, "Unknown key");
+        one(r#""queries": {"q": {"sql": "SELECT 1 AS one", "semantic": true}}, "root": {"type": "card", "query": "q"}"#, "only a Cypher query");
+        one(r#""queries": {"q": {"cypher": "MATCH (n) RETURN n", "semantic": "yes"}}, "root": {"type": "graph", "query": "q"}"#, "semantic is true or false");
         one(&format!(r#"{QUERIES} "root": {{"type": "row", "children": [{{"type": "table", "query": "q"}}, {{"type": "table", "query": "q"}}]}}"#), "id of its own");
         one(&format!(r#"{QUERIES} "root": {{"type": "graph", "query": "q", "colors": {{"a": "good"}}}}"#), "set color");
     }
 
     #[test]
-    fn a_filter_names_a_block_that_can_be_picked_on() {
-        let with = |filter: &str, block: &str| mistakes(&format!(r#""queries": {{"q": {{"cypher": "MATCH (n) RETURN n"}}, "r": {{"cypher": "MATCH (n) WHERE $f RETURN n"}}}}, "filters": {{{filter}}}, "root": {{"type": "row", "children": [{block}, {{"type": "table", "query": "r"}}]}}"#));
-        let table = r#"{"type": "table", "query": "q"}"#;
-        assert!(with(r#""f": {"on": "q", "column": "n", "match": "n.x"}"#, table).is_empty());
-        assert!(with(r#""f": {"on": "zz", "column": "n", "match": "n.x"}"#, table)[0].contains("no block has that id"));
-        assert!(with(r#""f": {"on": "q", "column": "n", "match": "n.x"}"#, r#"{"type": "card", "query": "q"}"#)[0].contains("picked on a table or a graph"));
-        assert!(with(r#""f": {"on": "q", "column": "x"}"#, table)[0].contains("\"match\": \"n.x\""));
-        assert!(with(r#""f": {"on": "q", "match": "n.x"}"#, table)[0].contains("needs column"));
-        assert!(with("", table)[0].contains("no filter of that name"));
-        assert!(with(r#""f": {"on": "q", "column": "n", "match": "n.x"}, "a b": {"on": "q", "column": "n"}"#, table)[0].contains("letters, digits"));
+    fn a_query_may_be_in_the_ontologys_words() {
+        let spec = read(&page(
+            r#""ontology": ["ontology", "more.mapping.json"],
+            "queries": {"d": {"cypher": "MATCH (d:Device) RETURN d", "semantic": true}, "p": {"cypher": "MATCH (p) RETURN p", "semantic": false}},
+            "root": {"type": "row", "children": [{"type": "graph", "query": "d"}, {"type": "graph", "query": "p"}]}"#,
+        ))
+        .unwrap();
+        assert_eq!(spec.ontology, ["ontology", "more.mapping.json"]);
+        assert_eq!(spec.queries.iter().map(|q| q.semantic).collect::<Vec<_>>(), [true, false]);
+        let one_path = read(&page(r#""ontology": "ontology", "root": {"type": "text", "title": "x"}"#)).unwrap();
+        assert_eq!(one_path.ontology, ["ontology"]);
     }
 
     #[test]
     fn columns_are_checked_against_what_queries_return() {
-        let spec = read(&page(&format!(r#"{QUERIES} "filters": {{"f": {{"on": "t", "column": "nope"}}}}, "root": {{"type": "row", "children": [{{"type": "table", "id": "t", "query": "q"}}, {{"type": "card", "query": "q", "value": "NAME", "note": {{"column": "gone"}}}}]}}"#))).unwrap();
+        let spec = read(&page(&format!(r#"{QUERIES} "root": {{"type": "row", "children": [{{"type": "table", "id": "t", "query": "q"}}, {{"type": "card", "query": "q", "value": "nope", "note": {{"column": "gone"}}}}]}}"#))).unwrap();
         let found = check_columns(&spec, &|_| Some(vec!["name".into()]));
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].message.contains("\"nope\"") && found[1].message.contains("\"gone\""));

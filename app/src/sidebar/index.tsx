@@ -1,13 +1,13 @@
 /** The sidebar: the open graph's schema (labels, relationship types, tables), its data sources, and the query history. */
 import { cleanup, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { ChevronDown, ChevronRight, Download, Inbox, Pencil, Play, Plus, RotateCw, Trash2 } from "nsh-icon-lucide";
+import { ChevronDown, ChevronRight, Download, Inbox, Pencil, Play, Plus, RotateCw, Shapes, Trash2 } from "nsh-icon-lucide";
 import { labelColor } from "../canvas/palette";
 import { tr, trf } from "../i18n";
 import { call } from "../native";
 import { fullSyncSource, openAddSource, openEditSource, removeSource, syncSource } from "../sources/flow";
 import { timeAgo, type LastSync } from "../sources/model";
-import { graph, history, onGraphChanged, readOnly, reloadLists, reloadSchema, schema, schemaError, sources, syncing } from "../store/app";
+import { graph, history, onGraphChanged, ontology, readOnly, reloadLists, reloadSchema, schema, schemaError, sources, syncing } from "../store/app";
 import { insertQuery } from "../store/workspace";
 import type { HistoryEntry, Language, Source } from "../types";
 import { Button, Icon, IconButton, Segmented, Spinner } from "../ui";
@@ -29,11 +29,16 @@ export function sampleForType(relType: string, patterns: [string, string][]): st
   return `MATCH (${a})-[r:${quoteIdent(relType)}]->(${b})\nRETURN a, r, b\nLIMIT 100`;
 }
 
+/** A sample in the ontology's words: `concept` stands for every label of the graph that holds it. */
+export function sampleForConcept(concept: string): string {
+  return `MATCH (n:${quoteIdent(concept)})\nRETURN n\nLIMIT 100`;
+}
+
 export function sampleForTable(table: string): string {
   return `SELECT *\nFROM ${table}\nLIMIT 100`;
 }
 
-/** What is expanded, by `l:<label>`, `r:<type>` or `t:<table>`. */
+/** What is expanded, by `l:<label>`, `r:<type>`, `c:<concept>` or `t:<table>`. */
 const expanded = signal<ReadonlySet<string>>(new Set());
 
 function toggle(key: string) {
@@ -73,9 +78,12 @@ function SchemaRow(props: {
   /** The label's color, as a dot. */
   dot?: string;
   name: string;
+  /** What the ontology says it is: the concepts of a label, the relationships of a type. */
+  means?: string;
   count?: number;
   onToggle: () => void;
   onSample: () => void;
+  sampleLabel?: string;
 }) {
   const hovered = signal(false);
   return (
@@ -89,19 +97,58 @@ function SchemaRow(props: {
         <Icon name={props.icon ?? (props.open ? ChevronDown : ChevronRight)} size={12} tone="muted-foreground" />
         <If when={props.dot}>{(color) => <View class="size-2.5 flex-none rounded-full" style={{ backgroundColor: color() }} />}</If>
         <Text class="min-w-0 flex-1 text-sm text-foreground line-clamp-1">{props.name}</Text>
+        <If when={props.means}>
+          <Text class="min-w-0 flex-shrink text-xs text-muted-foreground line-clamp-1" testID={`${props.id}-means`}>
+            {props.means}
+          </Text>
+        </If>
         <If when={props.count !== undefined}>
           <Text class="text-xs text-muted-foreground tabular-nums">{String(props.count)}</Text>
         </If>
       </BaseButton>
       <View style={{ opacity: hovered() ? 1 : 0 }}>
-        <IconButton icon={Play} size="sm" label={tr("sidebar.sample_query")} onPress={props.onSample} testID={`${props.id}-run`} />
+        <IconButton icon={Play} size="sm" label={props.sampleLabel ?? tr("sidebar.sample_query")} onPress={props.onSample} testID={`${props.id}-run`} />
       </View>
     </View>
   );
 }
 
-function run(language: Language, text: string) {
-  insertQuery(language, text, true);
+function run(language: Language, text: string, semantic = false) {
+  insertQuery(language, text, true, semantic);
+}
+
+/** The concepts the open graph holds, each opening to the labels that hold it: a query by one reads them all. */
+function ConceptsSection() {
+  const counts = () => new Map((schema()?.labels ?? []).map((label) => [label.name, label.count]));
+  return (
+    <If when={(ontology()?.concepts.length ?? 0) > 0}>
+      <Header title={tr("sidebar.concepts")} />
+      <Each of={ontology()?.concepts ?? []} key={(concept) => concept.name}>
+        {(concept) => (
+          <>
+            <SchemaRow
+              id={`concept-${concept().name}`}
+              open={expanded().has(`c:${concept().name}`)}
+              icon={Shapes}
+              name={concept().name}
+              means={concept().holds.join(", ")}
+              onToggle={() => toggle(`c:${concept().name}`)}
+              onSample={() => run("cypher", sampleForConcept(concept().name), true)}
+              sampleLabel={tr("sidebar.concept_query")}
+            />
+            <If when={expanded().has(`c:${concept().name}`)}>
+              <If when={concept().description}>
+                <Text class="py-0.5 pr-3 text-xs text-muted-foreground" style={{ paddingLeft: 44 }}>
+                  {concept().description}
+                </Text>
+              </If>
+              <Each of={concept().holds}>{(label) => <Detail text={`${label()}  ${counts().get(label()) ?? ""}`} />}</Each>
+            </If>
+          </>
+        )}
+      </Each>
+    </If>
+  );
 }
 
 function SchemaSection() {
@@ -130,6 +177,7 @@ function SchemaSection() {
                   open={expanded().has(`l:${label().name}`)}
                   dot={labelColor(label().name)}
                   name={label().name}
+                  means={ontology()?.labels[label().name]?.join(", ")}
                   count={label().count}
                   onToggle={() => toggle(`l:${label().name}`)}
                   onSample={() => run("cypher", sampleForLabel(label().name))}
@@ -152,6 +200,7 @@ function SchemaSection() {
                   id={`rel-${rel().name}`}
                   open={expanded().has(`r:${rel().name}`)}
                   name={`→ ${rel().name}`}
+                  means={ontology()?.types[rel().name]?.join(", ")}
                   count={rel().count}
                   onToggle={() => toggle(`r:${rel().name}`)}
                   onSample={() => run("cypher", sampleForType(rel().name, rel().patterns))}
@@ -163,6 +212,8 @@ function SchemaSection() {
               </>
             )}
           </Each>
+
+          <ConceptsSection />
 
           <If when={s().tables.length > 0}>
             <Header title={tr("sidebar.tables")} />

@@ -15,8 +15,9 @@ KhonsuGraph 的主线是**本地图调查**：把分散的数据接成一张图�
 
 **页面只展示调查结论，不做 BI**
 
-- `.page` 页面是 AI 根据调查写出的 JSON：行、列和标签栈里放发现、图、表格、指标卡、文本和下一步，由窗口用原生组件绘制，不执行代码。取代 `.dash`；保留检查（`khonsu page check`）、评论和筛选。`khonsu page new` 从调查报告生成初稿。
+- `.page` 页面是 AI 根据调查写出的 JSON：行、列和标签栈里放发现、图、表格、指标卡、文本和下一步，由窗口用原生组件绘制，不执行代码。取代 `.dash`；保留检查（`khonsu page check`）和评论；筛选器和时区已删除（Dec 23, 2026）。`khonsu page new` 从调查报告生成初稿。
 - 不新增 BI 方向的能力：新的图表类型、面板类型、筛选交互、布局和样式选项都不做。
+- 本体（概念与关系）在窗口里也可用：侧边栏显示标签对应的概念，Cypher 标签页有“概念”模式，页面查询可标 `"semantic": true`（Dec 23, 2026）。
 - 发现从报告文件里读，页面不抄写：读者看到的就是 `report verify` 能核对的内容。
 
 ## 背景与目标
@@ -198,7 +199,7 @@ UI 外壳可以沿用，引擎层和数据入口要重写，图画布改用独�
 | 图画布 | 引入 gpui-graph | 布局、绘制和交互由 [gpui-graph](https://crates.io/crates/gpui-graph) 提供；应用只负责结果转换、补全端点、展开邻居、属性面板和图例 |
 | 数据源插件系统 | 新做 | DuckLocal 没有对应能力，见"数据源插件"一节 |
 | S3 / httpfs、Excel | 删除 | V1 不带 |
-| 页面（`.page`）与 AI 协作 | 重做 | `.dash` 换成 JSON 布局树，新增 `graph`、`findings`、`steps` 块；筛选器在 Cypher 中比较 `match` 表达式；窗口占用图库时 CLI 的查询和检查经由窗口执行 |
+| 页面（`.page`）与 AI 协作 | 重做 | `.dash` 换成 JSON 布局树，新增 `graph`、`findings`、`steps` 块；窗口占用图库时 CLI 的查询和检查经由窗口执行 |
 | 官网（Docs、Blog、中英文、FAQ） | 沿用结构，重写文案 | 见品牌与素材一节 |
 
 **授权**：DuckLocal 和 HawDB 都是 Apache-2.0，保留 LICENSE 与版权声明即可；新仓库不要保留 DuckLocal 的品牌素材。

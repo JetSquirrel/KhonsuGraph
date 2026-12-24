@@ -21,6 +21,11 @@ export interface QueryTab {
   number: number;
   language: Language;
   text: Signal<string>;
+  /**
+   * Cypher in the ontology's words: a concept in place of a label, a relationship in place of a type,
+   * rewritten for the open graph when it runs. Such a run only reads.
+   */
+  semantic: Signal<boolean>;
   /** What its last run gave, and the canvas that draws it. */
   results: results.Results;
   /** Its editor, once drawn: asked for the selection, and given the focus. */
@@ -53,9 +58,9 @@ let restores = 0;
 // ---------------------------------------------------------------------------------------------------------
 // Making tabs
 
-function newQueryTab(language: Language, text: string, open: WorkspaceTab[]): QueryTab {
+function newQueryTab(language: Language, text: string, open: WorkspaceTab[], semantic = false): QueryTab {
   const number = open.reduce((highest, tab) => (tab.kind === "query" ? Math.max(highest, tab.number) : highest), 0) + 1;
-  return { kind: "query", id: nextTabId++, number, language, text: signal(text), results: results.createResults(), editor: null };
+  return { kind: "query", id: nextTabId++, number, language, text: signal(text), semantic: signal(semantic && language === "cypher"), results: results.createResults(), editor: null };
 }
 
 interface PageFile {
@@ -80,6 +85,7 @@ function newPageTab(file: PageFile): PageTab {
 interface SavedTab {
   language?: Language;
   text?: string;
+  semantic?: boolean;
   page?: string | null;
 }
 
@@ -88,7 +94,7 @@ const tabsKey = (graphPath: string) => `tabs:${graphPath}`;
 function tabsPayload(): { key: string; value: string } | null {
   if (tabsGraph === null) return null;
   const saved: SavedTab[] = tabs().map((tab) =>
-    tab.kind === "query" ? { language: tab.language, text: tab.text() } : { language: "cypher", text: "", page: tab.path },
+    tab.kind === "query" ? { language: tab.language, text: tab.text(), ...(tab.semantic() ? { semantic: true } : {}) } : { language: "cypher", text: "", page: tab.path },
   );
   return { key: tabsKey(tabsGraph), value: JSON.stringify(saved) };
 }
@@ -110,6 +116,12 @@ function rememberTabs(): Promise<void> {
 function scheduleRememberTabs() {
   clearTimeout(rememberTimer);
   rememberTimer = setTimeout(() => void rememberTabs(), 500);
+}
+
+/** Reads `tab`'s Cypher in the ontology's words, or as written. */
+export function setSemantic(tab: QueryTab, semantic: boolean) {
+  tab.semantic.set(semantic && tab.language === "cypher");
+  void rememberTabs();
 }
 
 /** The person typed in `tab`'s editor. */
@@ -163,7 +175,7 @@ async function restoreTabs(next: GraphInfo | null) {
       if (file.isFile) restored.push(newPageTab(file));
       else gone.push(tab.page);
     } else {
-      restored.push(newQueryTab(language(tab), tab.text ?? "", restored));
+      restored.push(newQueryTab(language(tab), tab.text ?? "", restored, tab.semantic === true));
     }
   }
   if (!restored.some((tab) => tab.kind === "query")) restored.unshift(newQueryTab("cypher", defaultText("cypher"), restored));
@@ -227,26 +239,33 @@ export function editorMounted(tab: QueryTab, editor: EditorRef) {
 }
 
 /** A new query tab, in front. Nothing without an open graph. */
-export function addTab(language: Language, text?: string): void {
-  if (afterRestore(() => addTab(language, text))) return;
+export function addTab(language: Language, text?: string, semantic = false): void {
+  if (afterRestore(() => addTab(language, text, semantic))) return;
   if (graph() === null) return;
   batch(() => {
     setHome(false);
     const open = tabs();
-    tabs.set([...open, newQueryTab(language, text ?? "", open)]);
+    tabs.set([...open, newQueryTab(language, text ?? "", open, semantic)]);
     active.set(open.length);
   });
   void rememberTabs();
   focusActiveEditor();
 }
 
-/** Puts `text` in the active tab when it is empty and of the same language, otherwise in a new tab; `run` runs it. */
-export function insertQuery(language: Language, text: string, run: boolean): void {
-  if (afterRestore(() => insertQuery(language, text, run))) return;
+/**
+ * Puts `text` in the active tab when it is empty and of the same language, otherwise in a new tab; `run`
+ * runs it. `semantic` says the text is in the ontology's words, and the tab reads it so.
+ */
+export function insertQuery(language: Language, text: string, run: boolean, semantic = false): void {
+  if (afterRestore(() => insertQuery(language, text, run, semantic))) return;
   setHome(false);
   const tab = activeTab();
-  if (tab?.kind === "query" && tab.language === language && tab.text().trim() === "") tab.text.set(text);
-  else addTab(language, text);
+  if (tab?.kind === "query" && tab.language === language && tab.text().trim() === "") {
+    batch(() => {
+      tab.text.set(text);
+      tab.semantic.set(semantic && language === "cypher");
+    });
+  } else addTab(language, text, semantic);
   void rememberTabs();
   if (run) runActive();
 }
@@ -343,7 +362,7 @@ async function runActiveAs(readOnly: boolean) {
     let result: results.RanResult | null = null;
     let error: results.QueryFailure | null = null;
     try {
-      result = await call<results.RanResult>("query.run", { language: tab.language, text, readOnly, keep: tab.id });
+      result = await call<results.RanResult>("query.run", { language: tab.language, text, readOnly, semantic: tab.semantic(), keep: tab.id });
     } catch (raw) {
       error = failure(raw);
       if (readOnly && error.kind === "read_only") error.message = tr("query.command_writes");
@@ -390,7 +409,7 @@ async function explain() {
     let plan: string | null = null;
     let error: results.QueryFailure | null = null;
     try {
-      plan = await call<string>("query.explain", { language: tab.language, text });
+      plan = await call<string>("query.explain", { language: tab.language, text, semantic: tab.semantic() });
     } catch (raw) {
       error = failure(raw);
     }

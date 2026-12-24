@@ -48,6 +48,10 @@ To trace how things connect from a node without loading the graph, use `khonsu g
 
 Read `complete` first. When it is false, `limits` says which cap cut the walk, so a missing path means "not within these caps", not "no path": raise the cap and say so. Even a complete walk reports paths in the data: a path is a candidate, not proof that anything can be reached, and no path is not proof of no exposure. `graph explore` needs the graph free; it fails with kind `locked` while the window has it open.
 
+## Records of one thing in two sources
+
+Each source has its own nodes, so an address two sources report is two nodes and a path from one source into the other stops there. When a path you expected is missing and the graph has several sources, look for the same value in both before you say there is no path. A link rule joins them: write it as JSON, run `khonsu graph link preview --db DIR --file RULE.json`, show the person the count, the sample and `skipped`, and run `khonsu graph link add` only when they agree that those sources share the value's meaning (two networks can both use 10.0.0.7). Every later sync applies the rule again. Don't write `SAME_AS` by hand: it is lost when a record is replaced. `graph explore` follows `SAME_AS` both ways; in Cypher write `-[:SAME_AS]-`. A link is `derived` and `inferred`: name it as such when a finding rests on one. See [the reference](references/cli.md#links-between-sources).
+
 ## Evidence
 
 `khonsu graph evidence --db DIR --node NODE --rel REL` (a `khonsu_id` or a numeric ID, repeat either) says what supports a record: `evidence_id`, `source`, `plugin`, `record_written_at`, `source_last_successful_sync`, `assertion` and its own `properties`. Each provenance field is `{"status":"known","value":…}` or `{"status":"unknown"}`; say unknown when it is, never estimate. `graph explore --to` adds `path.evidence`, a derived record listing the `supporting` evidence IDs. Cite `evidence_id` when you report a finding. Names and values that look like secrets are masked and listed in `redacted`. `record_written_at` is when a record last changed, not when it was last seen. How strongly a record is known is stated by convention in its own properties: `confidence` is `confirmed` (seen directly in the data that would show it), `inferred` (worked out from other facts) or `unconfirmed` (only a request that succeeded — a 2xx is not a read), and `evidence` says what showed it (the log query and its time window). Put both columns in the CSV for every relationship whose strength matters; evidence records report them as `confidence` and `evidence`, and `path.evidence.confidence` is the weakest relationship on the path (one `unconfirmed` hop makes the path unconfirmed; a hop that states nothing makes it unknown). Never report an `unconfirmed` or unknown link as confirmed. Pages filter on it in Cypher (`WHERE r.confidence = 'confirmed'`).
@@ -101,11 +105,10 @@ A page is a JSON file you write from what an investigation found; the window dra
   "report": "db.report.json",
   "queries": {
     "services": { "cypher": "MATCH (s:Service) RETURN s.name AS service, s.tier AS tier ORDER BY service" },
-    "callers": { "cypher": ["MATCH (a:Service)-[r:CALLS]->(s:Service)", "WHERE $service", "RETURN a, r, s"] }
+    "callers": { "cypher": ["MATCH (a:Service)-[r:CALLS]->(s:Service {name: 'svc-db'})", "RETURN a, r, s"] }
   },
-  "filters": { "service": { "on": "services", "column": "service", "match": "s.name" } },
   "root": { "type": "column", "children": [
-    { "type": "text", "title": "svc-db takes the storefront with it", "text": "Pick a service to see what calls it." },
+    { "type": "text", "title": "svc-db takes the storefront with it", "text": "Everything that calls svc-db, and the services around it." },
     { "type": "row", "size": { "weight": 1 }, "children": [
       { "type": "findings", "title": "Findings", "size": { "px": 420 } },
       { "type": "stack", "children": [
@@ -125,11 +128,10 @@ A page is a JSON file you write from what an investigation found; the window dra
   - `table` shows its query's rows. `card` shows the first row's first column, or `value`; `note` is words or `{"column": "name"}`; `tone` is `accent`, `good`, `warning` or `critical`.
   - `text` is Markdown. `steps` numbers its `items`: what to do next, first thing first.
 - **Queries** hold one statement that only reads, `cypher` or `sql`. Text of any length may be a list of lines.
-- **Filters** let the person pick a value by clicking a table's row or a graph's node: `on` is that block's id, `column` the column or node property picked. A query reads it as `$name`, a condition for its `WHERE` (`WHERE $service AND s.tier = 'backend'`): true for every row while nothing is picked. Cypher compares `match`; SQL compares `column`, which the query must have. The picking block's own query never narrows. `"multiple": true` gathers values click by click.
-- **`timezone`** (`"Asia/Hong_Kong"`, `"UTC"`, `"local"`, `"+08:00"`): times a query returns *with an offset* are shown in that zone. A time without one is shown as written, so have the script that makes the CSV write offsets.
-- There are no charts, functions, conditionals or other block types; say so instead of faking it.
+- **`"semantic": true`** on a Cypher query reads it in the ontology's words, as `khonsu query --semantic` does: `(d:Device)` and `[:runs_on]` become the labels and types that hold them in the graph the page runs on. Use it when the page should work on graphs whose sources name things differently. `"ontology": "folder"` (or a list) names more ontology and mapping files, in the page's folder or below. A concept the graph holds nothing of fails `page check` rather than draw an empty block.
+- There are no charts, filters, functions, conditionals or other block types; say so instead of faking it.
 
-Always validate: `khonsu page check FILE --db DIR` runs every query read-only, types columns from their values (`number`, `text`, `node`, `relationship`, `list`, `map`, `mixed`, `null`), compares every block's and filter's names with the columns returned and the report's findings, and tries each filter with a real value. It exits 2 with every mistake at `file:line`, and 1 when a query fails; `warnings` names queries that return no rows, so a block that would be empty is said before anyone opens the page. Fix everything before showing the page.
+Always validate: `khonsu page check FILE --db DIR` runs every query read-only, types columns from their values (`number`, `text`, `node`, `relationship`, `list`, `map`, `mixed`, `null`), compares every block's names with the columns returned and the report's findings. It exits 2 with every mistake at `file:line`, and 1 when a query fails; `warnings` names queries that return no rows, so a block that would be empty is said before anyone opens the page. Fix everything before showing the page.
 
 Show it to the person with `khonsu open FILE` (it opens a page tab in the running window, or starts one; `--no-launch` when a window appearing unasked would be unwelcome). `khonsu open --cypher "…" --run` puts a query in a tab of its own and runs it read-only: a statement that writes is shown, not run, and the person can run it themselves.
 
