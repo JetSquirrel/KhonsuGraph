@@ -73,9 +73,6 @@ These are written down so that nobody reads an empty result as proof:
   stops at the first call that fails. Records from before that are kept.
 - **Runs aren't recorded for older syncs.** A source last synced before runs were
   kept has unknown coverage, and isn't treated as incomplete.
-- **HawDB's variable-length patterns take one relationship type.**
-  `[:A|B*..6]` does not parse. Use explicit hops for a typed chain, or an untyped
-  `shortestPath`.
 - **`type(r)` fails inside a comprehension over `relationships(p)`.** Use
   `[r IN relationships(p) | r.type]`.
 - **A running query cannot be cancelled.** `Graph::run` has no way to stop one.

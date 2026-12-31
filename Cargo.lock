@@ -97,6 +97,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "ar_archive_writer"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
+dependencies = [
+ "object",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -783,9 +792,9 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hawdb"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc9541f9a81bcca02e8330abd95b18001368fffe6dfeed26214252cb70c5d62b"
+checksum = "71e0aaf171a120db3b47caba9ddf2d9ce69645304d367db9872995447852d3fa"
 dependencies = [
  "getrandom 0.4.3",
  "hawdb-analytics",
@@ -800,7 +809,6 @@ dependencies = [
  "hawdb-explain",
  "hawdb-fuzz-contracts",
  "hawdb-integrity",
- "hawdb-nowledge-contracts",
  "hawdb-optimizer",
  "hawdb-optimizer-relational",
  "hawdb-plan-cache",
@@ -826,18 +834,18 @@ dependencies = [
 
 [[package]]
 name = "hawdb-analytics"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2429c17ff9f1bb5a76eb69b5dad4e66a16fe4db3fe8fd7210e041d29c91de285"
+checksum = "40debe11705cd8bad4b35c7c165cf8a4262888c1234fd34c02df7a804596ed76"
 dependencies = [
  "hawdb-core",
 ]
 
 [[package]]
 name = "hawdb-artifact"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95efaf9f0ed8bc502df168b5d660035219b133033aca2bfd14e34a242f504819"
+checksum = "76bffc0c544e4d0d841c9f2df45269560e31d80f2bb99ce2de7900d6113c839e"
 dependencies = [
  "hawdb-core",
  "hawdb-executor",
@@ -846,9 +854,9 @@ dependencies = [
 
 [[package]]
 name = "hawdb-bootstrap"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8137b175591a781c1cc4568557ad5f8e681b05913adc7b5fbcfa229859b8ec85"
+checksum = "0751a5620d0c7dbc496bf9d4396718b1bc339991ac54099cf782ba5935f3cff9"
 dependencies = [
  "hawdb-core",
  "hawdb-integrity",
@@ -859,15 +867,15 @@ dependencies = [
 
 [[package]]
 name = "hawdb-cascades"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0d53cb7f16066e8500f4c3512ca84a5699baba3c0f482001c7d70538cfb3a20"
+checksum = "cfc667883dfb5cc84eb9e8618993a984c100c3e96984c54cae04f5ba52dedee6"
 
 [[package]]
 name = "hawdb-compat"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52e6ec1e9c5edeb76f09437b3c0e67d2d5af2fb3d75543ad5ea4d0894dac0b71"
+checksum = "9ce7ff082207afad88ab21984d38394c08260c806f25afd983b6a9cf13c05f47"
 dependencies = [
  "hawdb-analytics",
  "hawdb-core",
@@ -880,24 +888,25 @@ dependencies = [
 
 [[package]]
 name = "hawdb-core"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b03f9d6bcd2dbace111874040f4064587d2a2773b9c1ce549cbe21e3762f425"
+checksum = "7b3bbf73b82e52efc3e604bb4382fda74538c31cf192804195f1d0c3144e0c2f"
 dependencies = [
  "getrandom 0.4.3",
  "num-bigint",
  "num-traits",
  "regex",
  "time",
+ "unicode-normalization",
  "uuid",
  "web-time",
 ]
 
 [[package]]
 name = "hawdb-cypher"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b29b698f6ff0dc82a0c1e595d2aa834243c22a0d0492c1db30b9359919b0f4da"
+checksum = "3da365962099e84c7acde3c75a26a3d0224dd3e478a74e57413f0be178c2bf22"
 dependencies = [
  "hawdb-core",
  "hawdb-ddl",
@@ -907,18 +916,18 @@ dependencies = [
 
 [[package]]
 name = "hawdb-ddl"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41de0eac23fd583ca70155534131da4963bc881ad0ba4007605c9b4873e0cfb4"
+checksum = "9a6ec38390dfa39901f7c15125f2870e309004a259afe9f5e5cb478a0b56789d"
 dependencies = [
  "hawdb-core",
 ]
 
 [[package]]
 name = "hawdb-evidence"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d549158edcf48bd583f75089e0dbdc8982944e7bf9e95350f9fb509e3fefc5f5"
+checksum = "cadf6be46dab2d06f08dbad408af3c29ba6b3c727be08f58faff1c85146135a0"
 dependencies = [
  "hawdb-core",
  "hawdb-integrity",
@@ -928,9 +937,9 @@ dependencies = [
 
 [[package]]
 name = "hawdb-executor"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41e28331e26e4cc20ba214dc7014c9a444bcad0d07fd1b650fc719d217e47f44"
+checksum = "3ba291dc812ef860d8c430ab08a7b6e46fa90ea44ec3645dcbb00ae217994b1f"
 dependencies = [
  "fs2",
  "hawdb-analytics",
@@ -941,13 +950,14 @@ dependencies = [
  "hawdb-storage-contracts",
  "rayon",
  "serde_json",
+ "stacksafe",
 ]
 
 [[package]]
 name = "hawdb-explain"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c750f91ec90acb5725c00ec45fada7ee1cae6d4887184af6b4bb2e244f74d74"
+checksum = "5040dce6fdbb6dfc2d2398f4d7ebeee88e4603da391bd6d39cfc32b50611500e"
 dependencies = [
  "hawdb-core",
  "hawdb-optimizer",
@@ -960,18 +970,19 @@ dependencies = [
 
 [[package]]
 name = "hawdb-expression"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe381441197d657f8665ef7a3428fc90d5d722b8445264965d947accae18cafd"
+checksum = "858edc03324f123da2ae9a4caac6a88978b3198c872d67e07d4ecec4125f24ab"
 dependencies = [
  "hawdb-core",
+ "stacksafe",
 ]
 
 [[package]]
 name = "hawdb-fuzz-contracts"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23fff118d8d700cec2570b1e5c551c9b3133af8d024b90152e6108141f1a0b99"
+checksum = "4b6c52ca97a14985ed5a4ce0f8d3e79537c009bd6b660086743f0a505d3b29c4"
 dependencies = [
  "hawdb-core",
  "serde_json",
@@ -979,33 +990,19 @@ dependencies = [
 
 [[package]]
 name = "hawdb-integrity"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6d84ff6aad03ad3e1521335928496d6f00ea523e4d3f6d520a3be5960de6808"
+checksum = "34b54daac35c81a36ef74c8b280e762b0643504a0417b6d1b41013c40ea6f7a4"
 dependencies = [
  "crc32c",
  "sha2 0.11.1",
 ]
 
 [[package]]
-name = "hawdb-nowledge-contracts"
-version = "0.54.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37eb54a09382821a5af7bc6459c57ab4cd2fefc6144fb4a00aeb7585c5541418"
-dependencies = [
- "hawdb-core",
- "hawdb-qos",
- "hawdb-search",
- "hawdb-storage",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "hawdb-optimizer"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6caed9b57bcc985dcf03a78a4db5cb7d015858938f3fbf0b499a90453251e579"
+checksum = "b4ae29e82dc5fb1b1b4c777142fefbaf30bc7e993b8d7def28e126784bbfe9d1"
 dependencies = [
  "hawdb-cascades",
  "hawdb-optimizer-graph",
@@ -1016,9 +1013,9 @@ dependencies = [
 
 [[package]]
 name = "hawdb-optimizer-graph"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "772f8389e038f48a5ebb90ba7342594a6058041b4ccb36a9d58df2f51019748b"
+checksum = "66dde4244ed27789e5582a4e8edfd219c5dda6c58fa465f53b5938419cbefec0"
 dependencies = [
  "hawdb-cascades",
  "hawdb-core",
@@ -1026,13 +1023,14 @@ dependencies = [
  "hawdb-expression",
  "hawdb-plan-cypher",
  "hawdb-vector-planning",
+ "stacksafe",
 ]
 
 [[package]]
 name = "hawdb-optimizer-predicate"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad0100e352e40a9a996744a46f0f01b3a84692bf532509dad692e6347c7a1ab0"
+checksum = "bf571c5b619eedec98725831cf31cc1d27e5324d904a97afe38f430b7fde26c5"
 dependencies = [
  "hawdb-cascades",
  "serde_json",
@@ -1040,9 +1038,9 @@ dependencies = [
 
 [[package]]
 name = "hawdb-optimizer-relational"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a23a24aa8d2c1aef4b0842ddc6779b277a9aa4e7ffb66d2f6b4905a57f2c1d5"
+checksum = "6497cfa975b76b80debfe78fa65323aec11d1dcc2ee25cfd541ec2ff7682b0c7"
 dependencies = [
  "hawdb-cascades",
  "hawdb-expression",
@@ -1050,9 +1048,9 @@ dependencies = [
 
 [[package]]
 name = "hawdb-plan-cache"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bf0e467856cf684562e217034f1d59f00c03f1d38645567c24c49725b67b4ca"
+checksum = "2e5be65666930c78225be8f6e6f62175b15d3f3627167f222438f58e338bacae"
 dependencies = [
  "hawdb-core",
  "hawdb-cypher",
@@ -1061,22 +1059,23 @@ dependencies = [
 
 [[package]]
 name = "hawdb-plan-cypher"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7856ef8d84a59e9e8556ec7fc986ad6a1de22bd3e3daf530b3f61e4be3722198"
+checksum = "c282310aa4afcedcbb9fc28bb7c43165148299e93f907618b5801947b0382e8f"
 dependencies = [
  "hawdb-core",
  "hawdb-cypher",
  "hawdb-ddl",
  "hawdb-expression",
  "hawdb-vector-planning",
+ "stacksafe",
 ]
 
 [[package]]
 name = "hawdb-qos"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8228481c46df52718a149e1630157ba2d82c1f391d1a86389a6c185aaa1b5e5d"
+checksum = "41cf9a49e9a7f1c452ddcfa1f6d1487731a724690a8fd286c55dfc9239021fd2"
 dependencies = [
  "hawdb-core",
  "hawdb-util",
@@ -1086,25 +1085,25 @@ dependencies = [
 
 [[package]]
 name = "hawdb-query"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f19c704ad37c8173ff04c1e776b9b07f9c6087fa33bf331f1626383f01161051"
+checksum = "43934395c975ad9307e71e7063482fe06ee760ffae4472777dd07ec636e632ab"
 dependencies = [
  "sha2 0.11.1",
 ]
 
 [[package]]
 name = "hawdb-readiness"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28c14404b24aa27d10c1feabbcf1e309c67e8870d16401589231e6db0546587d"
+checksum = "89047a8209874eb48f36fa11a01f9c131da6fc6be939d712ff7318fb9880e412"
 dependencies = [
  "hawdb-core",
  "hawdb-cypher",
  "hawdb-evidence",
  "hawdb-executor",
- "hawdb-nowledge-contracts",
  "hawdb-plan-cache",
+ "hawdb-qos",
  "hawdb-route-ownership",
  "hawdb-search",
  "hawdb-storage",
@@ -1115,9 +1114,9 @@ dependencies = [
 
 [[package]]
 name = "hawdb-relational"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4108e226e43d8efec4c5a395e1ec8439ce7d717efbd36e4a83e8b662d7d09669"
+checksum = "4d85bd975aa5f3ab0d99d7bbe0e12ee8d89f5a209245fc744b4429bbda0b8b0b"
 dependencies = [
  "hawdb-core",
  "hawdb-executor",
@@ -1126,13 +1125,14 @@ dependencies = [
  "hawdb-optimizer",
  "hawdb-sql",
  "hawdb-storage",
+ "stacksafe",
 ]
 
 [[package]]
 name = "hawdb-resource-profile"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0b605c14a529c2bf3e94b8a1ea599fe56984b534feb1e499fb7b5f094ee5b01"
+checksum = "c2b95b34e580c49ac0342575a145bcea353dbb8530f46be8eee36a5460d2df7f"
 dependencies = [
  "hawdb-core",
  "hawdb-evidence",
@@ -1143,18 +1143,18 @@ dependencies = [
 
 [[package]]
 name = "hawdb-route-ownership"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90fd42045dcc88f0c6520aca5b6b8e1ea693c4ebb2e5115266bd272c356efba9"
+checksum = "f8e4f5ae514539a5476bf9fffb1e2302eb95334a0628afced0923899f85f3591"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "hawdb-runtime-tokio"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74e656d93459fc73ae0f3c22aaaea0cdca0e61a515be38d47a8354a0be63922d"
+checksum = "e2bce4eb45e2d6cb2ecaad1c25acb6ab2239ad3975ba9917cc88e2fb522e45ab"
 dependencies = [
  "hawdb-core",
  "hawdb-qos",
@@ -1165,15 +1165,15 @@ dependencies = [
 
 [[package]]
 name = "hawdb-scheduler"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff2ee3ae813e48a365b2b3ddf6033f24d3c226ae2366f508556f9b034aac738d"
+checksum = "25d30da0ed32dbfe43fb920246dafff68889b6781aaf8f9afcd2eda67ae3d8cd"
 
 [[package]]
 name = "hawdb-search"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0895985928d7cf39dab217c76844f14617cced93ef777f37b963a655b5e4e217"
+checksum = "0ba11598d7a07bbea1bf1502568c230d9afbeab6ddae5d7904daa80dabd22d9d"
 dependencies = [
  "bitpacking",
  "fst",
@@ -1198,9 +1198,9 @@ dependencies = [
 
 [[package]]
 name = "hawdb-sql"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd7358bc4742ac9031100d9d1e827dcc850f804cfa26e81dc90a0c3f147609f6"
+checksum = "b066f124447f25ba1329848d051dcb98db33b762c328b14c5561c39419f42366"
 dependencies = [
  "caseless",
  "hawdb-core",
@@ -1208,25 +1208,27 @@ dependencies = [
  "hawdb-plan-cache",
  "hawdb-plan-cypher",
  "hawdb-sql-syntax",
+ "stacksafe",
 ]
 
 [[package]]
 name = "hawdb-sql-syntax"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d305cb1a7ebffe79918e5ccb0b45d594dbe3d2971d8e7828b15154790b38120"
+checksum = "396caa0ab7f9c4a0884fb0b9da5784b5ec1545af927f17eb16a7dd3b2f197805"
 
 [[package]]
 name = "hawdb-storage"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c54f3b9ff69b65ce400d3cdecf03b1c5a52a579c16db380c32b385659368f6e8"
+checksum = "eaf015457ff4017251287e57ce787b8364f94875da6d0697bbc6f19a1a623782"
 dependencies = [
  "fs2",
  "hawdb-analytics",
  "hawdb-core",
  "hawdb-integrity",
  "hawdb-qos",
+ "hawdb-storage-codec",
  "hawdb-storage-contracts",
  "hawdb-telemetry",
  "libc",
@@ -1238,20 +1240,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "hawdb-storage-contracts"
-version = "0.54.0"
+name = "hawdb-storage-codec"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15ad65c3ee18be1fb88e2fde8364ed5c879e64329364648828dcd18edf423279"
+checksum = "f0a7c654cacef70fc9158a3e37a96b5225a6f2cc9f3ba56507d61ea59672ba2d"
 dependencies = [
  "hawdb-core",
  "hawdb-integrity",
+ "hawdb-storage-contracts",
+]
+
+[[package]]
+name = "hawdb-storage-contracts"
+version = "0.58.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90a1c24e3916ca2d1cbcd00977a1cc3b54130ca20cddd06ab3732f96b3a41dde"
+dependencies = [
+ "hawdb-core",
+ "hawdb-integrity",
+ "serde",
 ]
 
 [[package]]
 name = "hawdb-system-sql"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3306df5ff30a61b7d8b09f53c2af8e240b24ed0f8a3deacb4575012e34baaabe"
+checksum = "d87ac515960c8b4e1fe0b2f2ac2c51c5f50ba07c26990a6415635f626970cb87"
 dependencies = [
  "hawdb-core",
  "hawdb-executor",
@@ -1264,33 +1278,33 @@ dependencies = [
 
 [[package]]
 name = "hawdb-telemetry"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4cef51732e206d359b66683442590f12ff04ef60196d24b63a11ba4b6d2d20a"
+checksum = "2dd598c4166dd884471ff5acaa8d1af5311624c992b071da3559516143f9a323"
 dependencies = [
  "hawdb-qos",
 ]
 
 [[package]]
 name = "hawdb-util"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "884b9e713807cee548fb5013281dfc643d9e2a0c71d9eedb9ac27d31e1a4adda"
+checksum = "baebb84287ab1768c8be49b875391b8835e8ffef0c3d7ef22fbc987aaa8e6ac7"
 
 [[package]]
 name = "hawdb-vector-planning"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de784f382d92f31e78a8b8e66ffc50d613660c4612a86f017b0a02ae81c80c09"
+checksum = "32da7de2b27065dc6bc924d2ed165847fdfa3f1ff5938da5361ad82c1d685ed8"
 dependencies = [
  "hawdb-cascades",
 ]
 
 [[package]]
 name = "hawdb-vector-projection"
-version = "0.54.0"
+version = "0.58.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "868ec033ccc42e23e7be1cfae94f814600404f9432bb459f6ead522661c68326"
+checksum = "631ce8995ae2b1091b23ea7f928d5dd34585a76a79954629ee67c3f5219fe2f5"
 dependencies = [
  "crc32fast",
  "hawdb-core",
@@ -1839,6 +1853,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1932,6 +1955,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "psm"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
+dependencies = [
+ "ar_archive_writer",
+ "cc",
 ]
 
 [[package]]
@@ -2396,6 +2429,40 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "stacksafe"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95f9c34983ac74195c710c473db6fdf1085f64a47dbaa0090d1bea03be70da66"
+dependencies = [
+ "stacker",
+ "stacksafe-macro",
+]
+
+[[package]]
+name = "stacksafe-macro"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6feeae42a2d6b0dcb8aeb2f08d9e48cdac600239cf8a20fc59f9e252e86bdfe1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "strsim"

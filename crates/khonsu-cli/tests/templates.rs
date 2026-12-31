@@ -278,7 +278,7 @@ fn a_step_that_cannot_run_is_reported_and_the_rest_still_run_and_nothing_is_writ
     let before = count();
     let steps = json!([
         { "id": "writes", "kind": "query", "cypher": "MATCH (s {khonsu_id: $service}) SET s.pwned = true RETURN s" },
-        { "id": "unsupported", "kind": "query", "cypher": "MATCH p = (a:Service)-[:DEPENDS_ON|RUNS*..6]->(b) RETURN p" },
+        { "id": "unsupported", "kind": "query", "cypher": "MATCH (s:Service) RETURN s.name UNION MATCH (s:Service) RETURN s.name" },
         { "id": "no_column", "kind": "query", "cypher": "MATCH (s:Service) RETURN s.name AS name", "resource_column": "service" },
         { "id": "one_row", "kind": "query", "cypher": "MATCH (s:Service) RETURN s AS service ORDER BY s.khonsu_id", "max_rows": 1, "resource_column": "service" },
         { "id": "works", "kind": "walk", "from": ["$service"], "direction": "in", "types": ["DEPENDS_ON"] },

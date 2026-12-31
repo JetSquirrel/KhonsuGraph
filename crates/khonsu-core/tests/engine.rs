@@ -380,7 +380,7 @@ fn text_that_is_not_ascii_is_a_query_like_any_other() {
 
 #[test]
 fn hawdb_version_matches_locked_dependency() {
-    assert_eq!(khonsu_core::HAWDB_VERSION, "0.54.0");
+    assert_eq!(khonsu_core::HAWDB_VERSION, "0.58.0");
 }
 
 #[test]
