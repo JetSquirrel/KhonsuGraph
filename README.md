@@ -115,11 +115,12 @@ khonsu investigate report replay db.report.json
 Every finding names the records behind it, the caps that applied and what was
 missing. See [templates](docs/templates.md) and [reports](docs/reports.md).
 
-## HawDB 0.54.0 notes
+## HawDB 0.58.0 notes
 
-KhonsuGraph pins HawDB to 0.54.0. The tests hold a graph saved by it to a fixed
-schema, answers and fingerprint, and check that graphs saved by 0.34.0, 0.39.0
-and 0.41.0 are refused and left as they were. See the
+KhonsuGraph pins HawDB to 0.58.0. The tests hold graphs saved by 0.54.0 and
+0.58.0 to a fixed schema, answers and fingerprint, and check that graphs saved
+by 0.34.0, 0.39.0 and 0.41.0 are refused and left as they were. See the
+[0.58 upgrade notes](docs/hawdb-0.58-upgrade.md) and
 [0.54 upgrade notes](docs/hawdb-0.54-upgrade.md).
 
 - Graphs written before HawDB 0.46, by every KhonsuGraph build up to v0.4.0,
@@ -145,9 +146,10 @@ and 0.41.0 are refused and left as they were. See the
   and list comprehensions work since 0.21–0.22; `shortestPath`, temporal types
   and `toString`-style conversions by 0.24. Dates and times come back as ISO
   8601 strings. `labels(n)`, `reduce` and string concatenation with `+` work
-  by 0.41, and `trim` by 0.54; `keys()`, `properties()`,
-  `toLower`/`toUpper`, `UNION` and path variables outside `shortestPath`
-  still fail, and SQL still refuses `WHERE true`.
+  by 0.41, `trim` by 0.54, and general path variables and multi-type
+  variable-length patterns (`MATCH p = (a)-[:A|B*..6]->(b)`) by 0.58;
+  `keys()`, `properties()`, `toLower`/`toUpper` and `UNION` still fail, and
+  SQL still refuses `WHERE true`.
 - HawDB's `LOAD CSV` stays off, so a query or a page cannot read files
   from disk; CSV files come in through a data source.
 - SQL numbers are exact decimals since 0.25 (`SELECT 1.5`, `DECIMAL`

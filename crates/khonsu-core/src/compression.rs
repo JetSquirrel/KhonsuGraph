@@ -5,7 +5,7 @@
 //!
 //! Since 0.47 HawDB ships none: the program that embeds it installs one, once, before the first graph is
 //! opened, or every open and create fails ("compression backend is not installed"). This is HawDB's own
-//! adapter for its language bindings (`bindings/compression-zstd` at v0.54.0), which it does not publish as
+//! adapter for its language bindings (`bindings/compression-zstd` at v0.54.0, checked against v0.58.0), which it does not publish as
 //! a crate. Compare the two when HawDB is upgraded.
 
 use hawdb::compression::*;
